@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Wallet">
+<meta name="theme-color" content="#0b0f14">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Wallet</title>
+<style>
+:root{--bg:#0b0f14;--card:#151b23;--line:#232c37;--text:#e8edf2;--dim:#8a96a3;--green:#2fd27a;--red:#ff5c5c;--blue:#4ea1ff;--amber:#f5b942}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+body{padding:env(safe-area-inset-top) 0 calc(72px + env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 18px 6px}
+header h1{font-size:28px;margin:0;font-weight:700}
+.sub{color:var(--dim);font-size:13px}
+button{font:inherit;border:0;border-radius:12px;padding:12px 16px;background:var(--blue);color:#fff;font-weight:600}
+button.ghost{background:var(--card);color:var(--text);border:1px solid var(--line)}
+button:disabled{opacity:.5}
+.icon-btn{background:var(--card);border:1px solid var(--line);width:40px;height:40px;padding:0;border-radius:20px;font-size:18px;color:var(--text)}
+main{padding:0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin:12px 0}
+.big{font-size:38px;font-weight:700;letter-spacing:-.5px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px}
+.stat b{display:block;font-size:20px;margin-top:2px}
+.label{color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.06em}
+h2{font-size:15px;color:var(--dim);margin:20px 4px 6px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}
+.sym{font-weight:700;font-size:17px}
+.pos{color:var(--green)}.neg{color:var(--red)}.amber{color:var(--amber)}
+.badge{font-size:11px;font-weight:700;padding:3px 8px;border-radius:8px;background:var(--line);color:var(--text)}
+.badge.buy{background:#123a26;color:var(--green)}.badge.sell{background:#3a1616;color:var(--red)}
+.reason{color:var(--dim);font-size:14px;margin-top:4px;unicode-bidi:plaintext}
+.empty{color:var(--dim);text-align:center;padding:14px 0}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:rgba(17,22,29,.95);backdrop-filter:blur(12px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;color:var(--dim);border-radius:0;padding:10px 0 12px;font-size:11px;font-weight:600}
+nav button span{display:block;font-size:22px;line-height:1.2}
+nav button.on{color:var(--blue)}
+input,select{width:100%;font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px;margin:6px 0 12px}
+label{font-size:13px;color:var(--dim)}
+pre{white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--dim);margin:0}
+.err{background:#3a1616;border-color:#5c2424;color:#ffb3b3}
+.spin{display:inline-block;animation:sp 1s linear infinite}@keyframes sp{to{transform:rotate(360deg)}}
+a{color:var(--blue);text-decoration:none}
+.actions{display:flex;gap:10px}.actions>*{flex:1}
+svg{display:block;width:100%;height:120px}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--dim);margin-top:6px}
+.legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+details summary{cursor:pointer}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+"use strict";
+// ---------- settings (kept only on this phone) ----------
+const KEY = "wallet-app-cfg";
+const DEFAULTS = { owner: "adir9zan-cloud", repo: "my-wallet", branch: "main", workflow: "daily.yml", bot: "adir_wallet_bot", token: "" };
+let cfg = { ...DEFAULTS };
+try { cfg = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || "{}") }; } catch (e) {}
+const saveCfg = () => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {} };
+
+let tab = "home";
+let data = null, error = "", loading = false, dispatching = false, toast = "";
+
+// ---------- helpers ----------
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const money = (n) => Number.isFinite(n) ? n.toLocaleString("en-US", { style: "currency", currency: "USD" }) : "-";
+const signed = (n) => (n > 0 ? "+" : "") + money(n);
+const cls = (n) => (n > 0 ? "pos" : n < 0 ? "neg" : "");
+const when = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); };
+const ago = (iso) => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+
+// ---------- GitHub (works without a token for a public repo) ----------
+async function gh(path, opts = {}) {
+  const headers = { Accept: opts.accept || "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(opts.body ? { "Content-Type": "application/json" } : {}) };
+  if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
+  const res = await fetch(`https://api.github.com/${path}`, { ...opts, headers });
+  if (res.status === 401) throw new Error("GitHub rejected the token. Remove it in Settings (it is optional).");
+  return res;
+}
+async function file(name) {
+  if (cfg.token) {
+    const r = await gh(`repos/${cfg.owner}/${cfg.repo}/contents/${name}?ref=${cfg.branch}`, { accept: "application/vnd.github.raw+json" });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+    return r.text();
+  }
+  const r = await fetch(`https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch}/${name}?t=${Date.now()}`, { cache: "no-store" });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+  return r.text();
+}
+const json = (t) => { try { return t ? JSON.parse(t) : null; } catch (e) { return null; } };
+const num = (rules, key) => { const m = (rules || "").match(new RegExp(key + ":\\s*([\\d_.]+)")); return m ? Number(m[1].replace(/_/g, "")) : null; };
+const str = (rules, key) => (rules || "").match(new RegExp(key + ':\\s*"([^"]+)"'))?.[1] || null;
+
+async function refresh() {
+  loading = true; error = ""; render();
+  try {
+    const [wallet, rules, wf, watch, tuning, runsRes] = await Promise.all([
+      file("wallet.json"), file("rules.mjs"), file(`.github/workflows/${cfg.workflow}`), file("watchlist.json"), file("tuning.json"),
+      gh(`repos/${cfg.owner}/${cfg.repo}/actions/runs?per_page=15`).catch(() => null),
+    ]);
+    if (wallet == null && rules == null) throw new Error(`Can't read ${cfg.owner}/${cfg.repo}. If the repo is private, make it public or add a token in Settings.`);
+    const runs = runsRes && runsRes.ok ? (await runsRes.json()).workflow_runs || [] : [];
+    const R = { start: num(rules, "startingCash") || 10000, universe: str(rules, "universe"), riskPct: num(rules, "riskPct"), maxOpen: num(rules, "maxOpen"),
+      maxTradesPerDay: num(rules, "maxTradesPerDay"), dailyLossPct: num(rules, "dailyLossPct"), minConfidence: num(rules, "minConfidence"), minAgree: num(rules, "minAgree"), minRR: num(rules, "minRR") };
+    data = { wallet: json(wallet), rules, R, start: R.start, hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), runs,
+      runsNote: runsRes && !runsRes.ok ? "GitHub limits how often run status can be checked without a token. Try again in a few minutes." : "", at: new Date().toISOString() };
+  } catch (e) { error = e.message || String(e); }
+  loading = false; render();
+}
+
+async function runNow() {
+  const mode = $("#mode")?.value;
+  if (!cfg.token) { location.href = `https://github.com/${cfg.owner}/${cfg.repo}/actions/workflows/${cfg.workflow}`; return; }
+  dispatching = true; render();
+  try {
+    const url = `repos/${cfg.owner}/${cfg.repo}/actions/workflows/${cfg.workflow}/dispatches`;
+    let r = await gh(url, { method: "POST", body: JSON.stringify(mode ? { ref: cfg.branch, inputs: { mode } } : { ref: cfg.branch }) });
+    if (r.status === 422 && mode) r = await gh(url, { method: "POST", body: JSON.stringify({ ref: cfg.branch }) });
+    if (r.status !== 204) throw new Error(`GitHub answered HTTP ${r.status}`);
+    toast = "Run started. The report will arrive in Telegram in a few minutes.";
+    tab = "runs";
+    setTimeout(refresh, 4000); setTimeout(refresh, 30000); setTimeout(refresh, 90000);
+  } catch (e) { toast = "Could not start: " + e.message; }
+  dispatching = false; render();
+  setTimeout(() => { toast = ""; render(); }, 6000);
+}
+
+// ---------- numbers from the wallet ----------
+function summary(w, start) {
+  const positions = Object.entries(w.positions || {});
+  const invested = positions.reduce((s, [, p]) => s + p.qty * p.entry, 0);
+  const equity = (w.cash ?? start) + invested;
+  const sells = (w.log || []).filter((x) => x.type === "sell");
+  const realized = sells.reduce((s, x) => s + (x.pnl || 0), 0);
+  const wins = sells.filter((x) => x.pnl > 0).length;
+  return { positions, equity, realized, sells: sells.length, winRate: sells.length ? Math.round((wins / sells.length) * 100) : null, pending: Object.entries(w.pending || {}) };
+}
+
+function chart(log) {
+  if (!log || log.length < 2) return "";
+  const e0 = log[0].equity, s0 = log[0].spy;
+  const eq = log.map((x) => (x.equity / e0 - 1) * 100), sp = s0 ? log.map((x) => (x.spy / s0 - 1) * 100) : [];
+  const all = [...eq, ...sp, 0], lo = Math.min(...all), hi = Math.max(...all), span = hi - lo || 1;
+  const pts = (a) => a.map((v, i) => `${(i / (a.length - 1)) * 300},${110 - ((v - lo) / span) * 100}`).join(" ");
+  const zero = 110 - ((0 - lo) / span) * 100;
+  return `<div class="card"><div class="label">Equity vs SPY since start</div>
+    <svg viewBox="0 0 300 120" preserveAspectRatio="none"><line x1="0" x2="300" y1="${zero}" y2="${zero}" stroke="#232c37" stroke-dasharray="4 4"/>
+    ${sp.length ? `<polyline fill="none" stroke="#8a96a3" stroke-width="2" points="${pts(sp)}"/>` : ""}
+    <polyline fill="none" stroke="#2fd27a" stroke-width="2.5" points="${pts(eq)}"/></svg>
+    <div class="legend"><span><i style="background:#2fd27a"></i>Wallet ${eq.at(-1).toFixed(2)}%</span>${sp.length ? `<span><i style="background:#8a96a3"></i>SPY ${sp.at(-1).toFixed(2)}%</span>` : ""}</div></div>`;
+}
+
+function runIcon(r) {
+  if (r.status !== "completed") return `<span class="spin amber">◌</span>`;
+  return r.conclusion === "success" ? `<span class="pos">✓</span>` : r.conclusion === "cancelled" ? `<span class="sub">–</span>` : `<span class="neg">✗</span>`;
+}
+const runLabel = (r) => (r.event === "schedule" ? "Scheduled" : r.event === "workflow_dispatch" ? "Manual" : r.event);
+
+// ---------- screens ----------
+function homeView() {
+  if (!data?.wallet) return `<div class="card empty">No wallet.json in the repo yet. It appears after the first run.</div>`;
+  const w = data.wallet, s = summary(w, data.start), total = s.equity - data.start, last = data.runs[0];
+  return `
+  <div class="card">
+    <div class="label">Paper wallet value</div>
+    <div class="big">${money(s.equity)}</div>
+    <div class="${cls(total)}">${signed(total)} since start (${((total / data.start) * 100).toFixed(2)}%)</div>
+    <div class="sub">Open positions counted at entry price</div>
+  </div>
+  <div class="grid">
+    <div class="stat"><span class="label">Cash</span><b>${money(w.cash)}</b></div>
+    <div class="stat"><span class="label">Realized P&amp;L</span><b class="${cls(s.realized)}">${signed(s.realized)}</b></div>
+    <div class="stat"><span class="label">Closed trades</span><b>${s.sells}</b></div>
+    <div class="stat"><span class="label">Win rate</span><b>${s.winRate == null ? "-" : s.winRate + "%"}</b></div>
+  </div>
+  ${chart(w.equityLog)}
+  ${last ? `<div class="card"><div class="row"><div><div class="label">Last cloud run</div><div>${runIcon(last)} ${runLabel(last)} · ${ago(last.created_at)}</div></div><button class="ghost" onclick="go('runs')">All runs</button></div></div>` : ""}
+  <h2>Open positions</h2>
+  <div class="card">${s.positions.length ? s.positions.map(([sym, p]) => `
+    <div class="row"><div><div class="sym">${esc(sym)}</div><div class="sub">${p.qty} @ ${money(p.entry)} · ${esc(p.date || "")}</div></div>
+    <div style="text-align:right"><div>${money(p.qty * p.entry)}</div><div class="sub">stop ${money(p.stop)}${p.target ? ` · target ${money(p.target)}` : ""}</div></div></div>`).join("") : `<div class="empty">No open positions</div>`}</div>
+  ${s.pending.length ? `<h2>Waiting orders</h2><div class="card">${s.pending.map(([sym, p]) => `
+    <div class="row"><div><div class="sym">${esc(sym)}</div><div class="reason" dir="auto">${esc(p.reason || "")}</div></div>
+    <div style="text-align:right" class="sub">entry ${money(p.entry)}<br>stop ${money(p.stop)}<br>target ${money(p.target)}</div></div>`).join("")}</div>` : ""}
+  ${data.watch?.symbols?.length ? `<h2>Today's picks (${esc(data.watch.date)})</h2>${data.watch.source ? `<div class="sub" style="margin:-2px 4px 6px">${esc(data.watch.source)}</div>` : ""}<div class="card">${data.watch.symbols.map((x) => `<div class="row"><div><div class="sym">${esc(x)}</div><div class="reason" dir="auto">${esc(data.watch.reasons?.[x] || "")}</div></div></div>`).join("")}</div>` : ""}
+  ${actionsCard()}`;
+}
+
+function actionsCard() {
+  return `<h2>Actions</h2><div class="card">
+    ${data?.hasModes && cfg.token ? `<label>Mode</label><select id="mode"><option>scan</option><option>premarket</option><option>close</option><option>weekly</option></select>` : ""}
+    <div class="actions"><button onclick="runNow()" ${dispatching ? "disabled" : ""}>${dispatching ? "Starting…" : "▶ Run now"}</button>
+    <button class="ghost" onclick="openBot()">✈︎ Telegram</button></div>
+    <div class="sub" style="margin-top:8px">${cfg.token ? "Starts the job now." : "Opens GitHub: tap <b>Run workflow</b> there (sign in once)."} The report goes to @${esc(cfg.bot)}.</div></div>`;
+}
+
+function tradesView() {
+  const log = [...(data?.wallet?.log || [])].reverse();
+  if (!log.length) return `<div class="card empty">No trades yet. The judge has to be confident enough first.</div>`;
+  return `<div class="card">${log.map((t) => `
+    <div class="row" style="align-items:flex-start"><div style="flex:1">
+      <div><span class="badge ${t.type === "buy" ? "buy" : "sell"}">${t.type === "buy" ? "BUY" : "SELL"}</span> <span class="sym">${esc(t.symbol)}</span> <span class="sub">${esc(t.date)}</span></div>
+      <div class="sub">${t.qty} @ ${money(t.price)}${t.why ? ` · ${esc(t.why)}` : ""}${t.fee ? ` · fee ${money(t.fee)}` : ""}</div>
+      ${t.reason ? `<div class="reason" dir="auto">${esc(t.reason)}</div>` : ""}
+    </div>${t.type === "sell" ? `<div class="${cls(t.pnl)}" style="font-weight:700">${signed(t.pnl)}</div>` : ""}</div>`).join("")}</div>`;
+}
+
+function runsView() {
+  const runs = data?.runs || [];
+  return `${actionsCard()}<h2>Cloud runs</h2>${data?.runsNote ? `<div class="card sub">${esc(data.runsNote)}</div>` : ""}<div class="card">${runs.length ? runs.map((r) => `
+    <a class="row" href="${esc(r.html_url)}" target="_blank" rel="noopener" style="color:inherit">
+      <div>${runIcon(r)} <b>${runLabel(r)}</b>${r.display_title && r.display_title !== r.name ? ` <span class="sub">${esc(r.display_title)}</span>` : ""}<div class="sub">${when(r.created_at)} · ${ago(r.created_at)}</div></div>
+      <div class="sub">${r.status === "completed" ? esc(r.conclusion) : esc(r.status)} ›</div></a>`).join("") : `<div class="empty">No runs yet</div>`}</div>
+`;
+}
+
+const METHOD_INFO = {
+  momentum: "Trend continuation (Minervini / O'Neil style)", levels: "Breakouts and retests of price levels",
+  news: "Catalysts from headlines", strength: "Beats SPY today and in an uptrend",
+  breakout: "Opening-range breakout after 30 minutes", volume: "Unusual volume with price moving the same way",
+};
+function agentsView() {
+  const t = data?.tuning, R = data?.R || {};
+  const sells = (data?.wallet?.log || []).filter((x) => x.type === "sell");
+  const by = {};
+  for (const x of sells) for (const a of x.agents || []) { const g = (by[a] ||= { trades: 0, net: 0, wins: 0 }); g.trades++; g.net += x.pnl || 0; if (x.pnl > 0) g.wins++; }
+  const names = Object.keys(METHOD_INFO);
+  const status = (m) => t?.methods?.[m]?.status || "active";
+  const badge = (st) => st === "active" ? `<span class="badge buy">ACTIVE</span>` : st === "probation" ? `<span class="badge" style="background:#3a2e12;color:var(--amber)">PROBATION</span>` : `<span class="badge sell">REMOVED</span>`;
+  const last = t?.reviews?.at(-1);
+  const rule = (k, v) => v == null ? "" : `<div class="row"><div class="sub">${k}</div><div>${esc(v)}</div></div>`;
+  return `
+  <div class="card"><div class="sub">Each scan: code screens stocks first → market agent → 6 method agents vote → if ${R.minAgree ?? 2}+ say LONG, the bear argues against → the judge (Opus) decides → the code gate checks every rule before any order.</div></div>
+  <h2>Method agents</h2>
+  <div class="card">${names.map((m) => { const g = by[m]; const st = status(m); const k = t?.methods?.[m]?.strikes || 0; return `
+    <div class="row" style="align-items:flex-start"><div style="flex:1"><div><span class="sym">${m}</span> ${badge(st)}${k ? ` <span class="amber" style="font-size:12px">${k} strike${k > 1 ? "s" : ""}</span>` : ""}</div>
+      <div class="reason">${METHOD_INFO[m]}</div></div>
+      <div style="text-align:right">${g ? `<div class="${cls(g.net)}" style="font-weight:700">${signed(g.net)}</div><div class="sub">${g.trades} trades · ${Math.round((g.wins / g.trades) * 100)}% win</div>` : `<div class="sub">no trades yet</div>`}</div></div>`; }).join("")}</div>
+  <h2>Biweekly review</h2>
+  <div class="card">${last ? `<div class="label">${esc(last.date)}</div>
+    ${(last.changes || []).map((c) => `<div class="reason" dir="auto" style="color:var(--text)">• ${esc(c)}</div>`).join("") || `<div class="sub">No changes. What works stays.</div>`}
+    ${(last.verdicts || []).map((v) => `<div class="reason" dir="auto">${esc(v)}</div>`).join("")}`
+    : `<div class="empty">First review after about two weeks of trades (Saturday weekly run).</div>`}</div>
+  <h2>Your rules</h2>
+  <div class="card">
+    ${rule("Stocks", R.universe === "sp500" ? "S&P 500 – morning pick of 10" : R.universe === "fixed" ? "Fixed list" : null)}
+    ${rule("Risk per trade", R.riskPct != null ? R.riskPct + "% of start" : null)}
+    ${rule("Max open positions", R.maxOpen)}
+    ${rule("Max trades per day", R.maxTradesPerDay)}
+    ${rule("Daily loss limit", R.dailyLossPct != null ? R.dailyLossPct + "%" : null)}
+    ${rule("Judge confidence needed", R.minConfidence != null ? R.minConfidence + "/10" : null)}
+    ${rule("Agents that must agree", R.minAgree)}
+    ${rule("Min reward/risk", R.minRR)}
+  </div>
+  ${data?.rules ? `<details class="card"><summary class="sub">Show rules.mjs</summary><pre style="margin-top:10px">${esc(data.rules)}</pre></details>` : ""}`;
+}
+
+function settingsView() {
+  return `<div class="card">
+    <div class="label" style="margin-bottom:8px">Connection</div>
+    <label>GitHub user</label><input id="owner" value="${esc(cfg.owner)}" autocapitalize="off" autocorrect="off">
+    <label>Repo</label><input id="repo" value="${esc(cfg.repo)}" autocapitalize="off" autocorrect="off">
+    <label>Telegram bot username</label><input id="bot" value="${esc(cfg.bot)}" autocapitalize="off" autocorrect="off">
+    <label>Token (optional) ${cfg.token ? "– saved" : ""}</label>
+    <input id="token" type="password" placeholder="not needed for a public repo" autocapitalize="off" autocorrect="off" autocomplete="off">
+    <div class="actions"><button onclick="saveSettings()">Save</button>${cfg.token ? `<button class="ghost" onclick="forget()">Remove token</button>` : ""}</div>
+    <div class="sub" style="margin-top:10px">With a public repo the app needs no token. A token only lets ▶ Run now start the job inside the app instead of opening GitHub.</div>
+  </div>`;
+}
+
+// ---------- actions ----------
+window.go = (t) => { tab = t; render(); window.scrollTo(0, 0); };
+window.runNow = runNow;
+window.openBot = () => { location.href = `https://t.me/${encodeURIComponent(cfg.bot)}`; };
+window.saveSettings = () => {
+  cfg.owner = $("#owner").value.trim() || DEFAULTS.owner;
+  cfg.repo = $("#repo").value.trim() || DEFAULTS.repo;
+  cfg.bot = $("#bot").value.trim().replace(/^@/, "") || DEFAULTS.bot;
+  const t = $("#token").value.trim();
+  if (t) cfg.token = t;
+  saveCfg();
+  tab = "home"; refresh();
+};
+window.forget = () => { cfg.token = ""; saveCfg(); refresh(); };
+window.refresh = refresh;
+
+function render() {
+  const title = { home: "Wallet", trades: "Trades", agents: "Agents", runs: "Runs", settings: "Settings" }[tab];
+  const body = tab === "settings" ? settingsView()
+    : error ? `<div class="card err">${esc(error)}</div>${tab === "runs" ? "" : ""}`
+    : !data ? `<div class="card empty">${loading ? '<span class="spin">◌</span> Loading…' : "Pull data with ⟳"}</div>`
+    : tab === "home" ? homeView() : tab === "trades" ? tradesView() : tab === "agents" ? agentsView() : runsView();
+  $("#app").innerHTML = `
+  <header><div><h1>${title}</h1><div class="sub">${data ? `Updated ${ago(data.at)} · simulated money` : "Paper trading · simulated money"}</div></div>
+    ${tab !== "settings" ? `<button class="icon-btn" onclick="refresh()" aria-label="Refresh">${loading ? '<span class="spin">⟳</span>' : "⟳"}</button>` : ""}</header>
+  <main>${toast ? `<div class="card">${esc(toast)}</div>` : ""}${body}</main>
+  <nav>${[["home", "◉", "Wallet"], ["trades", "≡", "Trades"], ["agents", "✦", "Agents"], ["runs", "▶", "Runs"], ["settings", "⚙", "Settings"]]
+    .map(([k, i, l]) => `<button class="${tab === k ? "on" : ""}" onclick="go('${k}')"><span>${i}</span>${l}</button>`).join("")}</nav>`;
+}
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !loading) refresh(); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+render();
+refresh();
+</script>
+</body>
+</html>
