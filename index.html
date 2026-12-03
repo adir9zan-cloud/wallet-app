@@ -235,7 +235,14 @@ function runIcon(r) {
   if (r.status !== "completed") return `<span class="spin amber">◌</span>`;
   return r.conclusion === "success" ? `<span class="pos">✓</span>` : r.conclusion === "cancelled" ? `<span class="sub">–</span>` : `<span class="neg">✗</span>`;
 }
-const runLabel = (r) => (r.event === "schedule" ? "Scheduled" : r.event === "workflow_dispatch" ? "Manual" : r.event);
+// Runs started by the outside clock are titled "wallet auto"; approvals and settings have their own titles.
+const RUN_KIND = { auto: "Schedule", approve: "Approval", settings: "Settings", scan: "Manual scan", manage: "Manual manage", premarket: "Manual premarket", close: "Manual close", weekly: "Weekly review" };
+const runLabel = (r) => {
+  if (r.event === "schedule") return "Scheduled";
+  const m = /^wallet (\w+)/.exec(r.display_title || "");
+  if (r.event === "workflow_dispatch" && m) return RUN_KIND[m[1]] || "Manual";
+  return r.event === "workflow_dispatch" ? (r.name === "listener" ? "Listener" : "Manual") : r.event;
+};
 
 // ---------- screens ----------
 function homeView() {
@@ -292,7 +299,7 @@ function runsView() {
   const runs = data?.runs || [];
   return `${actionsCard()}<h2>Cloud runs</h2>${data?.runsNote ? `<div class="card sub">${esc(data.runsNote)}</div>` : ""}<div class="card">${runs.length ? runs.map((r) => `
     <a class="row" href="${esc(r.html_url)}" target="_blank" rel="noopener" style="color:inherit">
-      <div>${runIcon(r)} <b>${runLabel(r)}</b>${r.display_title && r.display_title !== r.name ? ` <span class="sub">${esc(r.display_title)}</span>` : ""}<div class="sub">${when(r.created_at)} · ${ago(r.created_at)}</div></div>
+      <div>${runIcon(r)} <b>${runLabel(r)}</b><div class="sub">${when(r.created_at)} · ${ago(r.created_at)}</div></div>
       <div class="sub">${r.status === "completed" ? esc(r.conclusion) : esc(r.status)} ›</div></a>`).join("") : `<div class="empty">No runs yet</div>`}</div>
 `;
 }
