@@ -117,8 +117,8 @@ const str = (rules, key) => (rules || "").match(new RegExp(key + ':\\s*"([^"]+)"
 async function refresh() {
   loading = true; error = ""; render();
   try {
-    const [wallet, rules, wf, watch, tuning, settingsTxt, stateTxt, runsRes] = await Promise.all([
-      file("wallet.json"), file("rules.mjs"), file(`.github/workflows/${cfg.workflow}`), file("watchlist.json"), file("tuning.json"), file("settings.json"), file("state.json"),
+    const [wallet, rules, wf, watch, tuning, settingsTxt, stateTxt, learnTxt, runsRes] = await Promise.all([
+      file("wallet.json"), file("rules.mjs"), file(`.github/workflows/${cfg.workflow}`), file("watchlist.json"), file("tuning.json"), file("settings.json"), file("state.json"), file("learning.json"),
       gh(`repos/${cfg.owner}/${cfg.repo}/actions/runs?per_page=15`).catch(() => null),
     ]);
     if (wallet == null && rules == null) throw new Error(`Can't read ${cfg.owner}/${cfg.repo}. If the repo is private, make it public or add a token in Settings.`);
@@ -127,7 +127,7 @@ async function refresh() {
       maxTradesPerDay: num(rules, "maxTradesPerDay"), dailyLossPct: num(rules, "dailyLossPct"), minConfidence: num(rules, "minConfidence"), minAgree: num(rules, "minAgree"), minRR: num(rules, "minRR") };
     const st = json(settingsTxt) || {};
     const settings = { auto: st.auto === true, risk: OPTS.risk.includes(Number(st.risk)) ? Number(st.risk) : 0.5, loss: OPTS.loss.includes(Number(st.loss)) ? Number(st.loss) : 2, trades: OPTS.trades.includes(Number(st.trades)) ? Number(st.trades) : 5, updated: st.updated || null };
-    data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), runs,
+    data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), runs,
       runsNote: runsRes && !runsRes.ok ? "GitHub limits how often run status can be checked without a token. Try again in a few minutes." : "", at: new Date().toISOString() };
   } catch (e) { error = e.message || String(e); }
   loading = false; render();
@@ -302,6 +302,44 @@ const METHOD_INFO = {
   news: "Catalysts from headlines", strength: "Beats SPY today and in an uptrend",
   breakout: "Opening-range breakout after 30 minutes", volume: "Unusual volume with price moving the same way",
 };
+// ---------- Learning (learning.json, written by the cloud) ----------
+const BAND_NAME = { open: "09:30-11:00", "late-morning": "11:00-12:00", midday: "12:00-14:30", late: "after 14:30" };
+const showParam = (k, v) => k === "avoidBands" ? (v?.length ? "skip " + v.map((b) => BAND_NAME[b] || b).join(", ") : "skip nothing")
+  : k === "trendMarginPct" ? `${v}% above trend` : k === "minConfidence" ? `judge confidence ${v}` : k === "screenMin" ? `screen score ${v}` : `${k} ${v}`;
+async function undoLearned() {
+  if (!cfg.token) { tab = "settings"; toast = "To undo, paste your GitHub token below and tap Save."; render(); return; }
+  if (!confirm("Undo the newest learned change?")) return;
+  try {
+    const r = await gh(`repos/${cfg.owner}/${cfg.repo}/actions/workflows/${cfg.workflow}/dispatches`, { method: "POST", body: JSON.stringify({ ref: cfg.branch, inputs: { mode: "settings", undo: "1" } }) });
+    if (r.status !== 204) throw new Error(`GitHub answered HTTP ${r.status}`);
+    toast = "Undoing… (about a minute). Telegram will confirm."; setTimeout(refresh, 60000); setTimeout(refresh, 120000);
+  } catch (e) { toast = "Not undone: " + e.message; }
+  render(); setTimeout(() => { toast = ""; render(); }, 6000);
+}
+function learningCard() {
+  const L = data?.learning;
+  if (!L) return `<h2>🧠 Learning</h2><div class="card"><div class="empty">Starts with the first scan: every decision is written to a journal, and lessons appear after 20 closed trades.</div></div>`;
+  const p = L.params || {}, hist = (L.history || []).slice(-6).reverse();
+  const canUndo = (L.history || []).some((h) => h.type === "changed");
+  const w = Object.entries(L.weights || {});
+  return `<h2>🧠 Learning</h2>
+  <div class="card">
+    <div class="row"><div class="sub">Closed trades in the journal</div><div>${L.trades ?? 0}${(L.trades ?? 0) < 20 ? ` <span class="sub">(lessons from 20)</span>` : ""}</div></div>
+    <div class="row"><div class="sub">Judge confidence needed</div><div>${p.minConfidence ?? 7}/10</div></div>
+    <div class="row"><div class="sub">Screen score needed</div><div>${p.screenMin ?? 5}</div></div>
+    <div class="row"><div class="sub">Above trend by</div><div>${p.trendMarginPct ?? 0}%</div></div>
+    <div class="row"><div class="sub">Skipped times</div><div>${p.avoidBands?.length ? p.avoidBands.map((b) => esc(BAND_NAME[b] || b)).join(", ") : "none"}</div></div>
+    ${L.trial ? `<div class="reason amber">On trial since ${esc(L.trial.date)}: ${esc(showParam(L.trial.param, L.trial.to))}. Undone automatically if results get worse.</div>` : ""}
+    ${w.length ? `<div class="label" style="margin-top:10px">Agent vote weights</div><div class="sub">${w.map(([a, v]) => `${esc(a)} ${v}`).join(" · ")}</div>` : ""}
+  </div>
+  <div class="card"><div class="label">What has worked</div>
+    ${(L.lessons || []).length ? L.lessons.map((l) => `<div class="reason" style="color:var(--text)">• ${esc(l)}</div>`).join("") : `<div class="empty">Not enough results yet.</div>`}
+    ${L.updated ? `<div class="sub" style="margin-top:6px">Updated ${esc(L.updated)}</div>` : ""}</div>
+  <div class="card"><div class="label">Changes the system made</div>
+    ${hist.length ? hist.map((h) => `<div class="reason"><b>${esc(h.date)}</b> ${esc(h.type)}: ${esc(showParam(h.param, h.from))} → ${esc(showParam(h.param, h.to))}<br><span class="sub">${esc(h.why || "")}</span></div>`).join("") : `<div class="empty">No changes yet. At most one per week, announced in Telegram.</div>`}
+    ${canUndo ? `<button class="ghost" style="width:100%;margin-top:8px" onclick="undoLearned()">↶ Undo the newest change</button>` : ""}
+    <div class="sub" style="margin-top:6px">Never changed by learning: your risk settings, the 20% cap, paper-only, stop-losses.</div></div>`;
+}
 function agentsView() {
   const t = data?.tuning, R = data?.R || {};
   const sells = (data?.wallet?.log || []).filter((x) => x.type === "sell");
@@ -314,6 +352,7 @@ function agentsView() {
   const rule = (k, v) => v == null ? "" : `<div class="row"><div class="sub">${k}</div><div>${esc(v)}</div></div>`;
   return `
   <div class="card"><div class="sub">Each scan: code screens stocks first → market agent → 6 method agents vote → if ${R.minAgree ?? 2}+ say LONG, the bear argues against → the judge (Opus) decides → the code gate checks every rule before any order.</div></div>
+  ${learningCard()}
   <h2>Method agents</h2>
   <div class="card">${names.map((m) => { const g = by[m]; const st = status(m); const k = t?.methods?.[m]?.strikes || 0; return `
     <div class="row" style="align-items:flex-start"><div style="flex:1"><div><span class="sym">${m}</span> ${badge(st)}${k ? ` <span class="amber" style="font-size:12px">${k} strike${k > 1 ? "s" : ""}</span>` : ""}</div>
@@ -331,7 +370,7 @@ function agentsView() {
     ${rule("Max open positions", R.maxOpen)}
     ${rule("Max trades per day", R.maxTradesPerDay)}
     ${rule("Daily loss limit", R.dailyLossPct != null ? R.dailyLossPct + "%" : null)}
-    ${rule("Judge confidence needed", R.minConfidence != null ? R.minConfidence + "/10" : null)}
+    ${rule("Judge confidence needed", data?.learning?.params?.minConfidence != null ? data.learning.params.minConfidence + "/10 (learned)" : R.minConfidence != null ? R.minConfidence + "/10" : null)}
     ${rule("Agents that must agree", R.minAgree)}
     ${rule("Min reward/risk", R.minRR)}
   </div>
@@ -345,7 +384,7 @@ function settingsView() {
     <label>Repo</label><input id="repo" value="${esc(cfg.repo)}" autocapitalize="off" autocorrect="off">
     <label>Telegram bot username</label><input id="bot" value="${esc(cfg.bot)}" autocapitalize="off" autocorrect="off">
     <label>Token (optional) ${cfg.token ? "– saved" : ""}</label>
-    <input id="token" type="password" placeholder="not needed for a public repo" autocapitalize="off" autocorrect="off" autocomplete="off">
+    <input id="token" type="password" placeholder="github_pat_… (not the Telegram bot token)" autocapitalize="off" autocorrect="off" autocomplete="off">
     <div class="actions"><button onclick="saveSettings()">Save</button>${cfg.token ? `<button class="ghost" onclick="forget()">Remove token</button>` : ""}</div>
     <div class="sub" style="margin-top:10px">With a public repo the app needs no token. A token only lets ▶ Run now start the job inside the app instead of opening GitHub.</div>
   </div>`;
@@ -360,8 +399,11 @@ window.saveSettings = () => {
   cfg.repo = $("#repo").value.trim() || DEFAULTS.repo;
   cfg.bot = $("#bot").value.trim().replace(/^@/, "") || DEFAULTS.bot;
   const t = $("#token").value.trim();
+  if (t && /^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(t)) { toast = "That is the Telegram bot token, not the GitHub token. Paste the GitHub token (it starts with github_pat_). The bot token never belongs in the app."; render(); return; }
+  if (t && !/^(github_pat_|ghp_)/.test(t)) { toast = "This doesn't look like a GitHub token. It should start with github_pat_ (create it at github.com/settings/personal-access-tokens/new)."; render(); return; }
   if (t) cfg.token = t;
   saveCfg();
+  if (t) toast = "GitHub token saved ✓ You can now use the Auto-trade switch and risk buttons.";
   tab = "home"; refresh();
 };
 window.forget = () => { cfg.token = ""; saveCfg(); refresh(); };
