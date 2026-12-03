@@ -153,13 +153,14 @@ async function runNow() {
 // ---------- Auto-trade switch and risk buttons ----------
 const effective = () => ({ ...(data?.settings || { auto: false, risk: 0.5, loss: 2, trades: 5 }), ...(pendingSet || {}) });
 async function sendSettings(change) {
-  if (!cfg.token) { toast = "Add your token in Settings to change this."; render(); return; }
+  if (!cfg.token) { tab = "settings"; toast = "To change Auto-trade or risk, paste your GitHub token below and tap Save. The app on your home screen keeps its own copy, separate from Safari."; render(); window.scrollTo(0, 0); return; }
   if (change.auto === "on" && !confirm("Turn Auto-trade ON?\n\nTrades will be placed automatically, without asking you.")) return;
   const inputs = { mode: "settings", ...Object.fromEntries(Object.entries(change).map(([k, v]) => [k, String(v)])) };
   pendingSet = { ...(pendingSet || {}), ...Object.fromEntries(Object.entries(change).map(([k, v]) => [k, k === "auto" ? v === "on" : Number(v)])) };
   pendingUntil = Date.now() + 180000; render();
   try {
     const r = await gh(`repos/${cfg.owner}/${cfg.repo}/actions/workflows/${cfg.workflow}/dispatches`, { method: "POST", body: JSON.stringify({ ref: cfg.branch, inputs }) });
+    if (r.status === 403 || r.status === 404) throw new Error(`GitHub refused the token (HTTP ${r.status}). It needs access to my-wallet with Actions: Read and write.`);
     if (r.status !== 204) throw new Error(`GitHub answered HTTP ${r.status}`);
     toast = "Saving… (about a minute). Applies from the next scan."; render();
     pollSettings();
@@ -180,17 +181,17 @@ window.setRisk = (k, v) => sendSettings({ [k]: v });
 function controlsCard() {
   const s = effective(), saving = !!pendingSet, locked = !cfg.token;
   const group = (k, label, opts, fmt) => `<div class="label" style="margin-top:14px">${label}</div>
-    <div class="seg">${opts.map((v) => `<button class="${s[k] === v ? "on" : ""}" ${locked ? "disabled" : ""} onclick="setRisk('${k}', ${v})">${fmt(v)}</button>`).join("")}</div>`;
+    <div class="seg">${opts.map((v) => `<button class="${s[k] === v ? "on" : ""}" onclick="setRisk('${k}', ${v})">${fmt(v)}</button>`).join("")}</div>`;
   const st = data?.state && data.state.date === nyToday() ? data.state : null;
   return `<h2>Auto-trade &amp; risk</h2><div class="card">
     <div class="row" style="border:0;padding:0"><div><div class="sym">Auto-trade</div>
       <div class="sub">${s.auto ? "Trades are placed automatically." : "Each trade waits for your Approve in Telegram."}</div></div>
-      <button class="switch ${s.auto ? "on" : ""}" ${locked ? "disabled" : ""} onclick="setAuto()" aria-label="Auto-trade"><span></span></button></div>
+      <button class="switch ${s.auto ? "on" : ""}" onclick="setAuto()" aria-label="Auto-trade"><span></span></button></div>
     ${group("risk", "Risk per trade", OPTS.risk, (v) => v + "%")}
     ${group("loss", "Daily loss limit", OPTS.loss, (v) => v + "%")}
     ${group("trades", "Max new trades per day", OPTS.trades, (v) => String(v))}
     ${s.loss < 2 * s.risk ? `<div class="card err" style="margin:12px 0 0">⚠️ The daily loss limit is less than 2× the risk per trade: one losing trade would stop trading for the day.</div>` : ""}
-    <div class="sub" style="margin-top:12px">${saving ? '<span class="spin">◌</span> Saving…' : locked ? "Add your token in Settings to change these." : "Changes apply from the next scan."}
+    <div class="sub" style="margin-top:12px">${saving ? '<span class="spin">◌</span> Saving…' : locked ? "🔒 Needs your GitHub token (tap any button to add it)." : "Changes apply from the next scan."}
     ${st ? ` · AI calls today: <b>${st.aiCalls || 0}</b>${st.halted ? ' · <span class="neg">daily limit hit</span>' : ""}` : ""}</div>
     <div class="sub" style="margin-top:6px">Fixed: paper money only · every order has a stop · no position above 20% of the account · send /auto_off to the bot to stop at once.</div>
   </div>`;
