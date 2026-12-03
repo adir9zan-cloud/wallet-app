@@ -356,7 +356,9 @@ function learningCard() {
   <div class="card"><div class="label">Changes the system made</div>
     ${hist.length ? hist.map((h) => `<div class="reason"><b>${esc(h.date)}</b> ${esc(h.type)}: ${esc(showParam(h.param, h.from))} → ${esc(showParam(h.param, h.to))}<br><span class="sub">${esc(h.why || "")}</span></div>`).join("") : `<div class="empty">No changes yet. At most one per week, announced in Telegram.</div>`}
     ${canUndo ? `<button class="ghost" style="width:100%;margin-top:8px" onclick="undoLearned()">↶ Undo the newest change</button>` : ""}
-    <div class="sub" style="margin-top:6px">Never changed by learning: your risk settings, the 20% cap, paper-only, stop-losses.</div></div>`;
+    <div class="sub" style="margin-top:6px">Never changed by learning: your risk settings, the 20% cap, paper-only, stop-losses.</div></div>
+  <a class="card" style="display:block;color:inherit;text-decoration:none" href="https://github.com/${esc(cfg.owner)}/${esc(cfg.repo)}/blob/${esc(cfg.branch)}/DATA.md" target="_blank" rel="noopener">
+    <div class="row" style="border:0;padding:0"><div><div class="sym">📄 All data in one file</div><div class="sub">DATA.md, rewritten after every run: wallet, learning, every decision, today's reports.</div></div><div class="sub">›</div></div></a>`;
 }
 function agentsView() {
   const t = data?.tuning, R = data?.R || {};
