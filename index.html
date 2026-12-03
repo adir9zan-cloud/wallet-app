@@ -92,15 +92,18 @@ async function gh(path, opts = {}) {
   const headers = { Accept: opts.accept || "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(opts.body ? { "Content-Type": "application/json" } : {}) };
   if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
   const res = await fetch(`https://api.github.com/${path}`, { ...opts, headers });
-  if (res.status === 401) throw new Error("GitHub rejected the token. Remove it in Settings (it is optional).");
+  if (res.status === 401) throw new Error("🔑 Your GitHub token has expired or was deleted. Create a new one (github.com/settings/personal-access-tokens/new, repo my-wallet, Actions: Read and write) and paste it in Settings. Until then the app still shows your data, but can't change settings.");
   return res;
 }
+let tokenProblem = ""; // set when the saved token stopped working; the public repo is then read without it
 async function file(name) {
-  if (cfg.token) {
-    const r = await gh(`repos/${cfg.owner}/${cfg.repo}/contents/${name}?ref=${cfg.branch}`, { accept: "application/vnd.github.raw+json" });
-    if (r.status === 404) return null;
-    if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
-    return r.text();
+  if (cfg.token && !tokenProblem) {
+    try {
+      const r = await gh(`repos/${cfg.owner}/${cfg.repo}/contents/${name}?ref=${cfg.branch}`, { accept: "application/vnd.github.raw+json" });
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+      return r.text();
+    } catch (e) { if (!/expired or was deleted/.test(e.message)) throw e; tokenProblem = e.message; }
   }
   const r = await fetch(`https://raw.githubusercontent.com/${cfg.owner}/${cfg.repo}/${cfg.branch}/${name}?t=${Date.now()}`, { cache: "no-store" });
   if (r.status === 404) return null;
@@ -115,7 +118,7 @@ const num = (rules, key) => { const m = (rules || "").match(new RegExp(key + ":\
 const str = (rules, key) => (rules || "").match(new RegExp(key + ':\\s*"([^"]+)"'))?.[1] || null;
 
 async function refresh() {
-  loading = true; error = ""; render();
+  loading = true; error = ""; tokenProblem = ""; render();
   try {
     const [wallet, rules, wf, watch, tuning, settingsTxt, stateTxt, learnTxt, runsRes] = await Promise.all([
       file("wallet.json"), file("rules.mjs"), file(`.github/workflows/${cfg.workflow}`), file("watchlist.json"), file("tuning.json"), file("settings.json"), file("state.json"), file("learning.json"),
@@ -130,7 +133,7 @@ async function refresh() {
     data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), runs,
       runsNote: runsRes && !runsRes.ok ? "GitHub limits how often run status can be checked without a token. Try again in a few minutes." : "", at: new Date().toISOString() };
   } catch (e) { error = e.message || String(e); }
-  loading = false; render();
+  loading = false; if (tokenProblem && !error) toast = tokenProblem; render();
 }
 
 async function runNow() {
