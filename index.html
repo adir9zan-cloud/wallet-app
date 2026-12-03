@@ -325,13 +325,14 @@ async function undoLearned() {
 }
 function learningCard() {
   const L = data?.learning;
-  if (!L) return `<h2>🧠 Learning</h2><div class="card"><div class="empty">Starts with the first scan: every decision is written to a journal, and lessons appear after 20 closed trades.</div></div>`;
+  if (!L) return `<h2>🧠 Learning</h2><div class="card"><div class="empty">Starts with the first scan: every decision is saved with its full detail and nothing is ever deleted. Agent calls are graded from the first day; trade lessons appear after 20 closed trades.</div></div>`;
   const p = L.params || {}, hist = (L.history || []).slice(-6).reverse();
   const canUndo = (L.history || []).some((h) => h.type === "changed");
   const w = Object.entries(L.weights || {});
   return `<h2>🧠 Learning</h2>
   <div class="card">
     <div class="row"><div class="sub">Closed trades in the journal</div><div>${L.trades ?? 0}${(L.trades ?? 0) < 20 ? ` <span class="sub">(lessons from 20)</span>` : ""}</div></div>
+    <div class="row"><div class="sub">Agent calls graded</div><div>${L.graded ?? 0}</div></div>
     <div class="row"><div class="sub">Judge confidence needed</div><div>${p.minConfidence ?? 7}/10</div></div>
     <div class="row"><div class="sub">Screen score needed</div><div>${p.screenMin ?? 5}</div></div>
     <div class="row"><div class="sub">Above trend by</div><div>${p.trendMarginPct ?? 0}%</div></div>
@@ -339,6 +340,16 @@ function learningCard() {
     ${L.trial ? `<div class="reason amber">On trial since ${esc(L.trial.date)}: ${esc(showParam(L.trial.param, L.trial.to))}. Undone automatically if results get worse.</div>` : ""}
     ${w.length ? `<div class="label" style="margin-top:10px">Agent vote weights</div><div class="sub">${w.map(([a, v]) => `${esc(a)} ${v}`).join(" · ")}</div>` : ""}
   </div>
+  ${(() => {
+    const v = Object.entries(L.votes || {}).sort((a, b) => b[1].avgRet - a[1].avgRet);
+    const combos = L.combos || [];
+    const ctx = Object.entries(L.ctxWeights || {}).flatMap(([a, m]) => Object.entries(m).map(([k, x]) => `${a} · ${k.replace("time:", "").replace("market:", "")} ${x}`));
+    if (!v.length && !combos.length && !ctx.length) return "";
+    return `<div class="card"><div class="label">What each agent's calls did (graded by the price afterwards)</div>
+      ${v.map(([a, x]) => `<div class="row"><div class="sub">${esc(a)}</div><div>${x.n} calls · ${x.hit}% rose · <span class="${cls(x.avgRet)}">${x.avgRet >= 0 ? "+" : ""}${x.avgRet}%</span></div></div>`).join("") || `<div class="empty">No graded calls yet.</div>`}
+      ${combos.length ? `<div class="label" style="margin-top:10px">Agents together</div>${combos.map((c) => `<div class="row"><div class="sub">${esc(c.agents)}</div><div>${c.n} trades · <span class="${cls(c.avgR)}">${c.avgR >= 0 ? "+" : ""}${c.avgR}R</span></div></div>`).join("")}` : ""}
+      ${ctx.length ? `<div class="label" style="margin-top:10px">Weights by market and time of day</div><div class="sub">${ctx.map(esc).join(" · ")}</div>` : ""}</div>`;
+  })()}
   <div class="card"><div class="label">What has worked</div>
     ${(L.lessons || []).length ? L.lessons.map((l) => `<div class="reason" style="color:var(--text)">• ${esc(l)}</div>`).join("") : `<div class="empty">Not enough results yet.</div>`}
     ${L.updated ? `<div class="sub" style="margin-top:6px">Updated ${esc(L.updated)}</div>` : ""}</div>
