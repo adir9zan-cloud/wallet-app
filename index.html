@@ -55,6 +55,13 @@ svg{display:block;width:100%;height:120px}
 .legend{display:flex;gap:14px;font-size:12px;color:var(--dim);margin-top:6px}
 .legend i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
 details summary{cursor:pointer}
+.seg{display:flex;gap:6px;margin-top:6px}.seg button{flex:1;padding:10px 0;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;font-weight:600}
+.seg button.on{background:var(--blue);border-color:var(--blue);color:#fff}
+.switch{width:56px;height:32px;padding:0;border-radius:16px;background:var(--line);position:relative;flex:none}
+.switch span{position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:13px;background:#fff;transition:left .2s}
+.switch.on{background:var(--green)}.switch.on span{left:27px}
+.pill{font-size:12px;font-weight:700;vertical-align:middle;padding:4px 8px;border-radius:10px;background:var(--card);border:1px solid var(--line);color:var(--dim)}
+.pill.on{color:var(--green);border-color:#1e5c3a}
 </style>
 </head>
 <body>
@@ -101,21 +108,26 @@ async function file(name) {
   return r.text();
 }
 const json = (t) => { try { return t ? JSON.parse(t) : null; } catch (e) { return null; } };
+const OPTS = { risk: [0.25, 0.5, 0.75, 1], loss: [1, 2, 3], trades: [3, 5, 8, 10] };
+const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+let pendingSet = null, pendingUntil = 0; // a change sent to GitHub that is not in settings.json yet
 const num = (rules, key) => { const m = (rules || "").match(new RegExp(key + ":\\s*([\\d_.]+)")); return m ? Number(m[1].replace(/_/g, "")) : null; };
 const str = (rules, key) => (rules || "").match(new RegExp(key + ':\\s*"([^"]+)"'))?.[1] || null;
 
 async function refresh() {
   loading = true; error = ""; render();
   try {
-    const [wallet, rules, wf, watch, tuning, runsRes] = await Promise.all([
-      file("wallet.json"), file("rules.mjs"), file(`.github/workflows/${cfg.workflow}`), file("watchlist.json"), file("tuning.json"),
+    const [wallet, rules, wf, watch, tuning, settingsTxt, stateTxt, runsRes] = await Promise.all([
+      file("wallet.json"), file("rules.mjs"), file(`.github/workflows/${cfg.workflow}`), file("watchlist.json"), file("tuning.json"), file("settings.json"), file("state.json"),
       gh(`repos/${cfg.owner}/${cfg.repo}/actions/runs?per_page=15`).catch(() => null),
     ]);
     if (wallet == null && rules == null) throw new Error(`Can't read ${cfg.owner}/${cfg.repo}. If the repo is private, make it public or add a token in Settings.`);
     const runs = runsRes && runsRes.ok ? (await runsRes.json()).workflow_runs || [] : [];
     const R = { start: num(rules, "startingCash") || 10000, universe: str(rules, "universe"), riskPct: num(rules, "riskPct"), maxOpen: num(rules, "maxOpen"),
       maxTradesPerDay: num(rules, "maxTradesPerDay"), dailyLossPct: num(rules, "dailyLossPct"), minConfidence: num(rules, "minConfidence"), minAgree: num(rules, "minAgree"), minRR: num(rules, "minRR") };
-    data = { wallet: json(wallet), rules, R, start: R.start, hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), runs,
+    const st = json(settingsTxt) || {};
+    const settings = { auto: st.auto === true, risk: OPTS.risk.includes(Number(st.risk)) ? Number(st.risk) : 0.5, loss: OPTS.loss.includes(Number(st.loss)) ? Number(st.loss) : 2, trades: OPTS.trades.includes(Number(st.trades)) ? Number(st.trades) : 5, updated: st.updated || null };
+    data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), runs,
       runsNote: runsRes && !runsRes.ok ? "GitHub limits how often run status can be checked without a token. Try again in a few minutes." : "", at: new Date().toISOString() };
   } catch (e) { error = e.message || String(e); }
   loading = false; render();
@@ -136,6 +148,61 @@ async function runNow() {
   } catch (e) { toast = "Could not start: " + e.message; }
   dispatching = false; render();
   setTimeout(() => { toast = ""; render(); }, 6000);
+}
+
+// ---------- Auto-trade switch and risk buttons ----------
+const effective = () => ({ ...(data?.settings || { auto: false, risk: 0.5, loss: 2, trades: 5 }), ...(pendingSet || {}) });
+async function sendSettings(change) {
+  if (!cfg.token) { toast = "Add your token in Settings to change this."; render(); return; }
+  if (change.auto === "on" && !confirm("Turn Auto-trade ON?\n\nTrades will be placed automatically, without asking you.")) return;
+  const inputs = { mode: "settings", ...Object.fromEntries(Object.entries(change).map(([k, v]) => [k, String(v)])) };
+  pendingSet = { ...(pendingSet || {}), ...Object.fromEntries(Object.entries(change).map(([k, v]) => [k, k === "auto" ? v === "on" : Number(v)])) };
+  pendingUntil = Date.now() + 180000; render();
+  try {
+    const r = await gh(`repos/${cfg.owner}/${cfg.repo}/actions/workflows/${cfg.workflow}/dispatches`, { method: "POST", body: JSON.stringify({ ref: cfg.branch, inputs }) });
+    if (r.status !== 204) throw new Error(`GitHub answered HTTP ${r.status}`);
+    toast = "Saving… (about a minute). Applies from the next scan."; render();
+    pollSettings();
+  } catch (e) { pendingSet = null; toast = "Not saved: " + e.message; render(); }
+}
+function pollSettings() {
+  setTimeout(async () => {
+    await refresh();
+    const s = data?.settings;
+    if (pendingSet && s && Object.entries(pendingSet).every(([k, v]) => s[k] === v)) { pendingSet = null; toast = "Saved ✓ Applies from the next scan."; render(); setTimeout(() => { toast = ""; render(); }, 5000); }
+    else if (pendingSet && Date.now() > pendingUntil) { pendingSet = null; toast = "Didn't save in time. Tap again."; render(); }
+    else if (pendingSet) pollSettings();
+  }, 12000);
+}
+window.setAuto = () => sendSettings({ auto: effective().auto ? "off" : "on" });
+window.setRisk = (k, v) => sendSettings({ [k]: v });
+
+function controlsCard() {
+  const s = effective(), saving = !!pendingSet, locked = !cfg.token;
+  const group = (k, label, opts, fmt) => `<div class="label" style="margin-top:14px">${label}</div>
+    <div class="seg">${opts.map((v) => `<button class="${s[k] === v ? "on" : ""}" ${locked ? "disabled" : ""} onclick="setRisk('${k}', ${v})">${fmt(v)}</button>`).join("")}</div>`;
+  const st = data?.state && data.state.date === nyToday() ? data.state : null;
+  return `<h2>Auto-trade &amp; risk</h2><div class="card">
+    <div class="row" style="border:0;padding:0"><div><div class="sym">Auto-trade</div>
+      <div class="sub">${s.auto ? "Trades are placed automatically." : "Each trade waits for your Approve in Telegram."}</div></div>
+      <button class="switch ${s.auto ? "on" : ""}" ${locked ? "disabled" : ""} onclick="setAuto()" aria-label="Auto-trade"><span></span></button></div>
+    ${group("risk", "Risk per trade", OPTS.risk, (v) => v + "%")}
+    ${group("loss", "Daily loss limit", OPTS.loss, (v) => v + "%")}
+    ${group("trades", "Max new trades per day", OPTS.trades, (v) => String(v))}
+    ${s.loss < 2 * s.risk ? `<div class="card err" style="margin:12px 0 0">⚠️ The daily loss limit is less than 2× the risk per trade: one losing trade would stop trading for the day.</div>` : ""}
+    <div class="sub" style="margin-top:12px">${saving ? '<span class="spin">◌</span> Saving…' : locked ? "Add your token in Settings to change these." : "Changes apply from the next scan."}
+    ${st ? ` · AI calls today: <b>${st.aiCalls || 0}</b>${st.halted ? ' · <span class="neg">daily limit hit</span>' : ""}` : ""}</div>
+    <div class="sub" style="margin-top:6px">Fixed: paper money only · every order has a stop · no position above 20% of the account · send /auto_off to the bot to stop at once.</div>
+  </div>`;
+}
+
+function proposalsCard() {
+  const ps = Object.entries(data?.wallet?.proposals || {});
+  if (!ps.length) return "";
+  return `<h2>Waiting for your approval</h2><div class="card">${ps.map(([sym, p]) => `
+    <div class="row"><div><div class="sym">${esc(sym)}${p.hot ? " 🔥" : ""}</div><div class="sub">${p.qty} shares · entry ${money(p.entry)} · stop ${money(p.stop)} · target ${money(p.target)}</div>
+      <div class="reason" dir="auto">${esc(p.reason || "")}</div></div></div>`).join("")}
+    <button class="ghost" style="width:100%;margin-top:8px" onclick="openBot()">Approve / Reject in Telegram</button></div>`;
 }
 
 // ---------- numbers from the wallet ----------
@@ -186,6 +253,8 @@ function homeView() {
     <div class="stat"><span class="label">Closed trades</span><b>${s.sells}</b></div>
     <div class="stat"><span class="label">Win rate</span><b>${s.winRate == null ? "-" : s.winRate + "%"}</b></div>
   </div>
+  ${proposalsCard()}
+  ${controlsCard()}
   ${chart(w.equityLog)}
   ${last ? `<div class="card"><div class="row"><div><div class="label">Last cloud run</div><div>${runIcon(last)} ${runLabel(last)} · ${ago(last.created_at)}</div></div><button class="ghost" onclick="go('runs')">All runs</button></div></div>` : ""}
   <h2>Open positions</h2>
@@ -201,7 +270,7 @@ function homeView() {
 
 function actionsCard() {
   return `<h2>Actions</h2><div class="card">
-    ${data?.hasModes && cfg.token ? `<label>Mode</label><select id="mode"><option>scan</option><option>premarket</option><option>close</option><option>weekly</option></select>` : ""}
+    ${data?.hasModes && cfg.token ? `<label>Mode</label><select id="mode"><option>scan</option><option>manage</option><option>premarket</option><option>close</option><option>weekly</option></select>` : ""}
     <div class="actions"><button onclick="runNow()" ${dispatching ? "disabled" : ""}>${dispatching ? "Starting…" : "▶ Run now"}</button>
     <button class="ghost" onclick="openBot()">✈︎ Telegram</button></div>
     <div class="sub" style="margin-top:8px">${cfg.token ? "Starts the job now." : "Opens GitHub: tap <b>Run workflow</b> there (sign in once)."} The report goes to @${esc(cfg.bot)}.</div></div>`;
@@ -304,7 +373,7 @@ function render() {
     : !data ? `<div class="card empty">${loading ? '<span class="spin">◌</span> Loading…' : "Pull data with ⟳"}</div>`
     : tab === "home" ? homeView() : tab === "trades" ? tradesView() : tab === "agents" ? agentsView() : runsView();
   $("#app").innerHTML = `
-  <header><div><h1>${title}</h1><div class="sub">${data ? `Updated ${ago(data.at)} · simulated money` : "Paper trading · simulated money"}</div></div>
+  <header><div><h1>${title} ${data ? `<span class="pill ${effective().auto ? "on" : ""}">${effective().auto ? "🟢 AUTO ON" : "⚪ AUTO OFF"}</span>` : ""}</h1><div class="sub">${data ? `Updated ${ago(data.at)} · simulated money` : "Paper trading · simulated money"}</div></div>
     ${tab !== "settings" ? `<button class="icon-btn" onclick="refresh()" aria-label="Refresh">${loading ? '<span class="spin">⟳</span>' : "⟳"}</button>` : ""}</header>
   <main>${toast ? `<div class="card">${esc(toast)}</div>` : ""}${body}</main>
   <nav>${[["home", "◉", "Wallet"], ["trades", "≡", "Trades"], ["agents", "✦", "Agents"], ["runs", "▶", "Runs"], ["settings", "⚙", "Settings"]]
