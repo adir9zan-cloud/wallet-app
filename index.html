@@ -400,8 +400,51 @@ function agentsView() {
   ${data?.rules ? `<details class="card"><summary class="sub">Show rules.mjs</summary><pre style="margin-top:10px">${esc(data.rules)}</pre></details>` : ""}`;
 }
 
+// ---------- notifications ----------
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const standalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+let pushState = localStorage.getItem("wallet-push") || ""; // "on" after you enabled them on this phone
+function notifyCard() {
+  let body;
+  if (!pushSupported() || !standalone()) body = `<div class="sub">Open the wallet from its icon on your home screen to turn on notifications (iPhone allows them only for home-screen apps, iOS 16.4 or newer).</div>`;
+  else if (!cfg.token) body = `<div class="sub">Needs your GitHub token (above) to register this phone.</div>`;
+  else if (pushState === "on" && Notification.permission === "granted") body = `<div class="sub">On for this phone: trades, proposals, sales and important alerts.</div>
+    <div class="actions"><button class="ghost" onclick="pushTest()">Send a test</button><button class="ghost" onclick="pushOff()">Turn off</button></div>`;
+  else if (Notification.permission === "denied") body = `<div class="sub">Notifications are blocked. Allow them in iPhone Settings → Notifications → Wallet, then come back.</div>`;
+  else body = `<div class="sub">Get a notification for every trade, proposal, sale and important alert.</div><div class="actions"><button onclick="pushOn()">🔔 Turn on notifications</button></div>`;
+  return `<div class="card"><div class="label" style="margin-bottom:8px">Notifications</div>${body}</div>`;
+}
+async function pushDispatch(value) {
+  const r = await gh(`repos/${cfg.owner}/${cfg.repo}/actions/workflows/${cfg.workflow}/dispatches`, { method: "POST", body: JSON.stringify({ ref: cfg.branch, inputs: { mode: "settings", push: value } }) });
+  if (r.status === 422) throw new Error("the wallet workflow on GitHub is older than this app: run install-push.ps1 on your PC first");
+  if (r.status !== 204) throw new Error(`GitHub answered HTTP ${r.status}`);
+}
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromB64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+window.pushOn = async () => {
+  try {
+    const key = json(await file("push-key.json"))?.publicKey;
+    if (!key) throw new Error("not set up yet: run setup-push.ps1 on your PC first");
+    if ((await Notification.requestPermission()) !== "granted") throw new Error("permission was not given");
+    const reg = await navigator.serviceWorker.ready;
+    const old = await reg.pushManager.getSubscription(); if (old) await old.unsubscribe().catch(() => {});
+    const sub = (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64u(key) })).toJSON();
+    await pushDispatch(b64u(new TextEncoder().encode(JSON.stringify({ endpoint: sub.endpoint, keys: sub.keys }))));
+    pushState = "on"; localStorage.setItem("wallet-push", "on");
+    toast = "🔔 Registering this phone… a confirmation notification arrives in about a minute.";
+  } catch (e) { toast = "Notifications not turned on: " + e.message; }
+  render(); setTimeout(() => { toast = ""; render(); }, 9000);
+};
+window.pushTest = async () => { try { await pushDispatch("test"); toast = "Test sent: it arrives in about a minute."; } catch (e) { toast = "Test not sent: " + e.message; } render(); setTimeout(() => { toast = ""; render(); }, 7000); };
+window.pushOff = async () => {
+  try { const reg = await navigator.serviceWorker.ready; const s = await reg.pushManager.getSubscription(); if (s) await s.unsubscribe(); await pushDispatch("off"); pushState = ""; localStorage.removeItem("wallet-push"); toast = "🔕 Notifications turned off."; }
+  catch (e) { toast = "Could not turn off: " + e.message; }
+  render(); setTimeout(() => { toast = ""; render(); }, 6000);
+};
+navigator.serviceWorker?.addEventListener?.("message", (e) => { if (e.data === "refresh") refresh(); }); // tapped a notification
+
 function settingsView() {
-  return `<div class="card">
+  return `${notifyCard()}<div class="card">
     <div class="label" style="margin-bottom:8px">Connection</div>
     <label>GitHub user</label><input id="owner" value="${esc(cfg.owner)}" autocapitalize="off" autocorrect="off">
     <label>Repo</label><input id="repo" value="${esc(cfg.repo)}" autocapitalize="off" autocorrect="off">
