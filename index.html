@@ -414,12 +414,34 @@ function statsCard(rows) {
     <div class="sub" style="margin-top:8px">Profit factor = money won ÷ money lost. Expectancy = average result per trade in R (1R = the risk taken). Drawdown = biggest drop from a high, on closed trades.</div>
   </div>`;
 }
+// ---------- near misses (information only) ----------
+const STAGE = { screen: "Screen score", trend: "Trend filter", agents: "Agents agreeing", judge: "Judge confidence", gate: "Gate rule" };
+function nearCard(w) {
+  const n = w.near;
+  if (!n || (!n.items?.length && !Object.keys(n.totals || {}).length)) return `<h2>🎯 Near misses</h2><div class="card"><div class="empty">Ideas rejected closest to passing appear here, with what they would have done by the close. Information only: they never change a threshold.</div></div>`;
+  const items = n.items || [], lastDay = items.length ? items.at(-1).date : null, day = items.filter((i) => i.date === lastDay).reverse();
+  const tot = Object.entries(n.totals || {}), all = tot.reduce((a, [, t]) => ({ n: a.n + t.n, won: a.won + t.won, lost: a.lost + t.lost, sumR: a.sumR + t.sumR }), { n: 0, won: 0, lost: 0, sumR: 0 });
+  const pct = (a, b) => b ? Math.round((a / b) * 100) : 0;
+  const res = (i) => i.status === "done" ? `<span class="badge ${i.result === "target" ? "buy" : i.result === "stop" ? "sell" : ""}">${i.result === "target" ? "hit target" : i.result === "stop" ? "hit stop" : "neither"}</span> <b class="${cls(i.r)}">${fmtR(i.r)}</b>`
+    : `<span class="sub">${i.status === "open" ? "graded at the close" : i.status === "nodata" ? "no price data" : "not graded"}</span>`;
+  return `<h2>🎯 Near misses</h2><div class="card">
+    ${all.n ? `<div class="label">Running summary · ${all.n} graded</div>
+      <div style="margin:4px 0 6px">Would have won <b class="pos">${pct(all.won, all.n)}%</b> / lost <b class="neg">${pct(all.lost, all.n)}%</b> · average <b class="${cls(all.sumR)}">${fmtR(all.sumR / all.n)}</b></div>
+      ${tot.map(([k, t]) => `<div class="row"><div class="sub">${esc(STAGE[k] || k)}</div><div class="sub">${t.n} · won ${pct(t.won, t.n)}% · lost ${pct(t.lost, t.n)}% · <span class="${cls(t.sumR)}">${fmtR(t.sumR / t.n)}</span></div></div>`).join("")}` : `<div class="sub">No graded near misses yet (graded at the close).</div>`}
+    ${day.length ? `<div class="label" style="margin-top:12px">${lastDay === nyToday() ? "Today" : esc(lastDay)}</div>${day.map((i) => `
+      <div class="row" style="align-items:flex-start"><div style="flex:1"><div><span class="sym">${esc(i.symbol)}${srcMark(i.src)}</span> <span class="sub">${esc(STAGE[i.stage] || i.stage)}</span></div>
+        <div class="sub">${esc(i.check)}</div><div class="sub">plan ${money(i.entry)} · stop ${money(i.stop)} · target ${money(i.target)}${i.plan === "standard" ? " (standard)" : i.plan === "judge" ? " (judge's)" : " (agent's)"}</div></div>
+        <div style="text-align:right">${res(i)}</div></div>`).join("")}` : ""}
+    <div class="sub" style="margin-top:8px">Mostly winners → the thresholds may be too strict. Mostly losers → they are doing their job. Information only: nothing here changes a setting.</div>
+  </div>`;
+}
 function tradesView() {
   const w = data?.wallet || {}, log = w.log || [];
-  if (!log.length) return `<div class="card empty">No trades yet. The judge has to be confident enough first.</div>`;
+  if (!log.length) return `<div class="card empty">No trades yet. The judge has to be confident enough first.</div>${nearCard(w)}`;
   const rows = tradeRows(w).reverse();
   const shown = statGroup === "all" ? rows : rows.filter((t) => t.src === statGroup);
   return `${statsCard(rows.slice().reverse())}
+  ${nearCard(w)}
   <h2>Trades${statGroup === "all" ? "" : ` · ${esc(SRC[statGroup])}`}</h2>
   <div class="card">${shown.length ? shown.map((t) => `
     <div class="row" style="align-items:flex-start"><div style="flex:1">
