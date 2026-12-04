@@ -482,7 +482,7 @@ function decisionsCard() {
       <div><span class="sym">${esc(e.symbol)}${e.global ? " 🌐" : e.hot ? (e.wide ? " 🔥🌐" : " 🔥") : ""}${e.against ? " ⚡" : ""}</span> <span class="badge ${b}">${esc(label)}</span> <span class="sub">${esc(t)}</span></div>
       ${e.detail?.judge?.reason ? `<div class="reason" dir="auto">${esc(e.detail.judge.reason)}</div>` : ""}${gate ? `<div class="sub">${esc(gate)}</div>` : ""}${e.action === "BELOW_TREND" ? `<div class="sub">screen ${e.screen ?? "-"} · not sent to the agents</div>` : ""}
       ${fol ? `<div class="sub ${cls(e.follow.retClose ?? e.follow.ret60)}">${esc(fol)}</div>` : ""}
-      ${e.shadow ? `<div class="sub">👥 if taken (simulated, ${esc(e.shadow.plan)} plan ${money(e.shadow.entry)} / stop ${money(e.shadow.stop)} / target ${money(e.shadow.target)}): <b class="${cls(e.shadow.r)}">${e.shadow.result === "target" ? "hit target" : e.shadow.result === "stop" ? "hit stop" : "neither, closed"} ${fmtR(e.shadow.r)}</b></div>` : ""}
+      ${e.shadow ? `<div class="sub">👥 if taken (simulated, ${esc(e.shadow.plan)} plan ${money(e.shadow.entry)} / stop ${money(e.shadow.stop)} / target ${money(e.shadow.target)}): ${e.shadow.result === "nofill" ? `<b>would not have filled</b> (the price had already run past the plan)` : `<b class="${cls(e.shadow.r)}">${e.shadow.result === "target" ? "hit target" : e.shadow.result === "stop" ? "hit stop" : "neither, closed"} ${fmtR(e.shadow.r)}</b>`}</div>` : ""}
       ${votesBox(v, "d-" + e.id)}</div></div>`; }).join("")}
     ${list.length > 8 ? `<button class="ghost" style="width:100%;margin-top:8px" onclick="toggleDecisions()">${showAllDecisions ? "Show fewer" : `Show all ${list.length}`}</button>` : ""}</div>`;
 }
