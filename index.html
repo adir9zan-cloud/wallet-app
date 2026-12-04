@@ -120,8 +120,8 @@ const str = (rules, key) => (rules || "").match(new RegExp(key + ':\\s*"([^"]+)"
 async function refresh() {
   loading = true; error = ""; tokenProblem = ""; render();
   try {
-    const [wallet, rules, wf, watch, tuning, settingsTxt, stateTxt, learnTxt, runsRes] = await Promise.all([
-      file("wallet.json"), file("rules.mjs"), file(`.github/workflows/${cfg.workflow}`), file("watchlist.json"), file("tuning.json"), file("settings.json"), file("state.json"), file("learning.json"),
+    const [wallet, rules, wf, watch, tuning, settingsTxt, stateTxt, learnTxt, journalTxt, runsRes] = await Promise.all([
+      file("wallet.json"), file("rules.mjs"), file(`.github/workflows/${cfg.workflow}`), file("watchlist.json"), file("tuning.json"), file("settings.json"), file("state.json"), file("learning.json"), file("journal.json"),
       gh(`repos/${cfg.owner}/${cfg.repo}/actions/runs?per_page=15`).catch(() => null),
     ]);
     if (wallet == null && rules == null) throw new Error(`Can't read ${cfg.owner}/${cfg.repo}. If the repo is private, make it public or add a token in Settings.`);
@@ -130,7 +130,7 @@ async function refresh() {
       maxTradesPerDay: num(rules, "maxTradesPerDay"), dailyLossPct: num(rules, "dailyLossPct"), minConfidence: num(rules, "minConfidence"), minAgree: num(rules, "minAgree"), minRR: num(rules, "minRR") };
     const st = json(settingsTxt) || {};
     const settings = { auto: st.auto === true, risk: OPTS.risk.includes(Number(st.risk)) ? Number(st.risk) : 0.5, loss: OPTS.loss.includes(Number(st.loss)) ? Number(st.loss) : 2, trades: OPTS.trades.includes(Number(st.trades)) ? Number(st.trades) : 5, updated: st.updated || null };
-    data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), runs,
+    data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), journal: json(journalTxt), runs,
       runsNote: runsRes && !runsRes.ok ? "GitHub limits how often run status can be checked without a token. Try again in a few minutes." : "", at: new Date().toISOString() };
   } catch (e) {
     const msg = e.message || String(e);
@@ -204,6 +204,34 @@ function controlsCard() {
   </div>`;
 }
 
+// ---------- every agent's vote on a deal ----------
+// v = { agents: {name: {action, vote, confidence, why, evidence} | {failed}}, support, needed, bear, judge }
+// (saved with proposals, positions and trades; journal decisions are converted with votesFromDetail)
+const votesFromDetail = (d) => !d?.answers ? null : { agents: Object.fromEntries(Object.entries(d.answers).map(([a, x]) => [a, x.failed ? { failed: true }
+  : { action: x.action, vote: x.vote ?? (x.action === "LONG" && x.confidence >= 6), confidence: x.confidence, why: x.why, evidence: x.evidence || [] }])),
+  support: d.support, needed: d.rules?.minAgree, bear: d.bear, judge: d.judge ? { action: d.judge.action, confidence: d.judge.confidence, reason: d.judge.reason } : null };
+const voteCount = (v) => { const e = Object.values(v?.agents || {}); return { yes: e.filter((x) => x.vote).length, all: e.length }; };
+const openVotes = new Set();
+window.toggleVotes = (k) => { openVotes.has(k) ? openVotes.delete(k) : openVotes.add(k); render(); };
+function votesBox(v, key) {
+  if (!v?.agents) return "";
+  const { yes, all } = voteCount(v), open = openVotes.has(key);
+  const btn = `<button class="ghost" style="width:100%;margin-top:8px;padding:8px" onclick="toggleVotes('${esc(key)}')">${open ? "Hide the votes" : `Show the votes · ${yes} of ${all} agents agreed`}</button>`;
+  if (!open) return btn;
+  const rows = Object.entries(v.agents).sort((a, b) => (b[1].vote ? 1 : 0) - (a[1].vote ? 1 : 0)).map(([a, x]) => `
+    <div class="row" style="align-items:flex-start;padding:8px 0"><div style="flex:1">
+      <div>${x.failed ? "⚪" : x.vote ? "✅" : "❌"} <b>${esc(a)}</b> <span class="sub">${x.failed ? "no answer" : `${x.vote ? "for" : "against"}${x.action && !x.vote && x.action === "LONG" ? " (LONG, confidence too low)" : ""} · confidence ${x.confidence ?? "-"}/10`}</span></div>
+      ${x.why ? `<div class="reason" dir="auto" style="color:var(--text)">${esc(x.why)}</div>` : ""}
+      ${x.evidence?.length ? `<div class="reason" dir="auto">${x.evidence.map(esc).join(" · ")}</div>` : ""}
+      ${!x.failed && !x.why && !x.evidence?.length ? `<div class="reason">No reason given (saved before agents wrote one).</div>` : ""}</div></div>`).join("");
+  return `${btn}<div style="margin-top:6px;padding:4px 12px;border:1px solid var(--line);border-radius:12px">
+    <div class="sub" style="padding-top:8px">${yes} of ${all} for${v.support != null && v.needed != null ? ` · weighted ${v.support}, needs ${v.needed}` : ""}</div>${rows}
+    ${v.bear ? `<div class="row" style="align-items:flex-start;padding:8px 0"><div><div>🐻 <b>bear</b> <span class="sub">the case against</span></div><div class="reason" dir="auto">${esc(v.bear)}</div></div></div>` : ""}
+    ${v.judge ? `<div class="row" style="align-items:flex-start;padding:8px 0"><div><div>⚖️ <b>judge</b> <span class="sub">${esc(v.judge.action || "-")} · confidence ${v.judge.confidence ?? "-"}/10</span></div>${v.judge.reason ? `<div class="reason" dir="auto" style="color:var(--text)">${esc(v.judge.reason)}</div>` : ""}</div></div>`
+      : `<div class="sub" style="padding:8px 0">Not enough agents agreed, so the bear and the judge were not asked.</div>`}
+  </div>`;
+}
+
 // a proposal can be approved for 10 minutes after it was sent
 const expiresIn = (created) => { if (!Number.isFinite(created)) return ""; const left = Math.ceil((created + 600 - Date.now() / 1000) / 60); return left > 0 ? `· expires in ${left} min` : "· expired"; };
 function proposalsCard() {
@@ -211,7 +239,7 @@ function proposalsCard() {
   if (!ps.length) return "";
   return `<h2>Waiting for your approval</h2><div class="card">${ps.map(([sym, p]) => `
     <div class="row"><div><div class="sym">${esc(sym)}${p.hot ? " 🔥" : ""}${p.global ? " 🌐" : ""} <span class="sub">${expiresIn(p.created)}</span></div><div class="sub">${p.qty} shares · entry ${money(p.entry)} · stop ${money(p.stop)} · target ${money(p.target)}</div>
-      <div class="reason" dir="auto">${esc(p.reason || "")}</div></div></div>`).join("")}
+      <div class="reason" dir="auto">${esc(p.reason || "")}</div>${votesBox(p.votes, "p-" + (p.id || sym))}</div></div>`).join("")}
     <button class="ghost" style="width:100%;margin-top:8px" onclick="openBot()">Approve / Reject in Telegram</button></div>`;
 }
 
@@ -335,7 +363,7 @@ function homeView() {
     <div class="row" style="align-items:flex-start"><div><div class="sym">${esc(sym)}</div><div class="sub">${p.qty} @ ${money(p.entry)}</div>
       <div class="sub">now ${money(pxOf(p))}${Number.isFinite(p.lastTs) ? ` · as of ${asOf(p.lastTs)} scan` : " · no scan price yet"}</div></div>
     <div style="text-align:right"><div class="${cls(o.usd)}" style="font-weight:700">${signed(o.usd)}${o.r != null ? ` · ${fmtR(o.r)}` : ""}</div><div class="sub">${money(p.qty * pxOf(p))}</div>
-      <div class="sub">stop ${money(p.stop)}${p.stop >= p.entry ? " (breakeven)" : ""}${p.target ? ` · target ${money(p.target)}` : ""}</div></div></div>`; }).join("") : `<div class="empty">No open positions</div>`}</div>
+      <div class="sub">stop ${money(p.stop)}${p.stop >= p.entry ? " (breakeven)" : ""}${p.target ? ` · target ${money(p.target)}` : ""}</div></div></div>${votesBox(p.votes, "o-" + sym + "-" + (p.openTs || ""))}`; }).join("") : `<div class="empty">No open positions</div>`}</div>
   ${s.pending.length ? `<h2>Waiting orders</h2><div class="card">${s.pending.map(([sym, p]) => `
     <div class="row"><div><div class="sym">${esc(sym)}</div><div class="reason" dir="auto">${esc(p.reason || "")}</div></div>
     <div style="text-align:right" class="sub">entry ${money(p.entry)}<br>stop ${money(p.stop)}<br>target ${money(p.target)}</div></div>`).join("")}</div>` : ""}
@@ -435,12 +463,30 @@ function nearCard(w) {
     <div class="sub" style="margin-top:8px">Mostly winners → the thresholds may be too strict. Mostly losers → they are doing their job. Information only: nothing here changes a setting.</div>
   </div>`;
 }
+// ---------- decisions: every stock the agents looked at (journal.json), with who said yes or no ----------
+const ACT = { TRADE: ["bought", "buy"], PROPOSED: ["proposed", "buy"], BLOCKED: ["blocked by a rule", "sell"], PASS: ["passed", ""] };
+let showAllDecisions = false;
+window.toggleDecisions = () => { showAllDecisions = !showAllDecisions; render(); };
+function decisionsCard() {
+  const es = (data?.journal?.entries || []).filter((e) => e.detail?.answers);
+  if (!es.length) return `<h2>🗳️ Agent decisions</h2><div class="card"><div class="empty">Every stock the agents look at appears here, with each agent's vote and reason.</div></div>`;
+  const day = es.at(-1).date, list = es.filter((e) => e.date === day).reverse(), shown = showAllDecisions ? list : list.slice(0, 8);
+  return `<h2>🗳️ Agent decisions · ${day === nyToday() ? "today" : esc(day)}</h2><div class="card">${shown.map((e) => {
+    const v = votesFromDetail(e.detail), [label, b] = ACT[e.action] || [e.action, ""], t = Number.isFinite(e.ts) ? asOf(e.ts) : "";
+    const gate = e.gate && !/ORDER|PASS$/.test(e.gate) ? e.gate.replace(/^\S+: (blocked, )?/, "") : "";
+    return `<div class="row" style="align-items:flex-start"><div style="flex:1">
+      <div><span class="sym">${esc(e.symbol)}${e.global ? " 🌐" : e.hot ? " 🔥" : ""}</span> <span class="badge ${b}">${esc(label)}</span> <span class="sub">${esc(t)}</span></div>
+      ${e.detail?.judge?.reason ? `<div class="reason" dir="auto">${esc(e.detail.judge.reason)}</div>` : ""}${gate ? `<div class="sub">${esc(gate)}</div>` : ""}
+      ${votesBox(v, "d-" + e.id)}</div></div>`; }).join("")}
+    ${list.length > 8 ? `<button class="ghost" style="width:100%;margin-top:8px" onclick="toggleDecisions()">${showAllDecisions ? "Show fewer" : `Show all ${list.length}`}</button>` : ""}</div>`;
+}
 function tradesView() {
   const w = data?.wallet || {}, log = w.log || [];
-  if (!log.length) return `<div class="card empty">No trades yet. The judge has to be confident enough first.</div>${nearCard(w)}`;
+  if (!log.length) return `<div class="card empty">No trades yet. The judge has to be confident enough first.</div>${decisionsCard()}${nearCard(w)}`;
   const rows = tradeRows(w).reverse();
   const shown = statGroup === "all" ? rows : rows.filter((t) => t.src === statGroup);
   return `${statsCard(rows.slice().reverse())}
+  ${decisionsCard()}
   ${nearCard(w)}
   <h2>Trades${statGroup === "all" ? "" : ` · ${esc(SRC[statGroup])}`}</h2>
   <div class="card">${shown.length ? shown.map((t) => `
@@ -448,6 +494,7 @@ function tradesView() {
       <div><span class="sym">${esc(t.symbol)}${srcMark(t.src)}</span> <span class="sub">${esc(t.date)}</span> ${t.open ? `<span class="badge buy">OPEN</span>` : `<span class="badge ${t.why === "target" ? "buy" : t.why === "stop" ? "sell" : ""}">${esc(EXIT[t.why] || t.why || "-")}</span>`}</div>
       <div class="sub">${t.qty} · ${money(t.entry)} → ${t.open ? `${money(t.now)} now` : money(t.exit)}${t.mins != null ? ` · ${held(t.mins)}` : ""}</div>
       ${t.buy?.reason ? `<div class="reason" dir="auto">${esc(t.buy.reason)}</div>` : ""}
+      ${votesBox(t.buy?.votes || (t.open ? data.wallet.positions?.[t.symbol]?.votes : null), "t-" + t.symbol + "-" + (t.buy?.ts || t.date))}
     </div><div style="text-align:right"><div class="${cls(t.pnl)}" style="font-weight:700">${signed(t.pnl)}</div><div class="sub ${cls(t.r)}">${fmtR(t.r)}</div>${t.open && Number.isFinite(t.lastTs) ? `<div class="sub">as of ${asOf(t.lastTs)}</div>` : ""}</div></div>`).join("") : `<div class="empty">No trades in this group yet.</div>`}</div>
   <button class="ghost" style="width:100%" onclick="toggleLog()">${showLog ? "Hide details" : "Show details (every buy and sell)"}</button>
   ${showLog ? `<div class="card">${[...log].reverse().map((t) => `
