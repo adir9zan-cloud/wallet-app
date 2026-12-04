@@ -351,15 +351,89 @@ function actionsCard() {
     <div class="sub" style="margin-top:8px">${cfg.token ? "Starts the job now." : "Opens GitHub: tap <b>Run workflow</b> there (sign in once)."} The report goes to @${esc(cfg.bot)}.</div></div>`;
 }
 
+// ---------- trades: one row per trade, stats by group ----------
+const SRC = { morning: "Morning S&P", hot: "🔥 Hot movers", global: "🌐 Market-wide" };
+const srcMark = (src) => src === "global" ? " 🌐" : src === "hot" ? " 🔥" : "";
+const EXIT = { stop: "stop", target: "target", breakeven: "breakeven", close: "close" };
+const held = (min) => !Number.isFinite(min) ? "" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
+// each sell is matched with the earliest open buy of the same symbol; a buy with no sell yet is an open trade
+function tradeRows(w) {
+  const open = {}, rows = [];
+  for (const x of w.log || []) {
+    if (x.type === "buy") (open[x.symbol] ||= []).push(x);
+    else if (x.type === "sell") {
+      const b = (open[x.symbol] || []).shift();
+      const entry = x.entry ?? b?.price, initStop = x.initStop ?? b?.stop, risk = entry - initStop;
+      const r = Number.isFinite(x.r) ? x.r : risk > 0 ? (x.price - entry) / risk : null;
+      const mins = Number.isFinite(x.heldMin) ? x.heldMin : Number.isFinite(x.ts) && Number.isFinite(b?.ts) ? Math.round((x.ts - b.ts) / 60) : null;
+      rows.push({ symbol: x.symbol, date: x.date, entry, exit: x.price, qty: x.qty, pnl: x.pnl, r, mins, why: x.exit || (x.why === "stop" && Number.isFinite(entry) && Number.isFinite(x.price) && b?.stop >= entry ? "breakeven" : x.why), src: x.src || b?.src || "morning", buy: b, sell: x });
+    }
+  }
+  for (const [sym, bs] of Object.entries(open)) for (const b of bs) {
+    const p = w.positions?.[sym];
+    if (!p) continue;
+    const o = openPnl(p);
+    rows.push({ symbol: sym, date: b.date, entry: p.entry, exit: null, now: pxOf(p), qty: p.qty, pnl: o.usd, r: o.r, open: true, mins: Number.isFinite(p.lastTs) && Number.isFinite(p.openTs) ? Math.round((p.lastTs - p.openTs) / 60) : null, src: p.src || b.src || "morning", buy: b, lastTs: p.lastTs });
+  }
+  return rows;
+}
+// average win and loss in R, profit factor, expectancy (average R per trade), max drawdown of the closed-trade results
+function tradeStats(rows, start) {
+  const done = rows.filter((t) => !t.open), wins = done.filter((t) => t.pnl > 0), losses = done.filter((t) => t.pnl <= 0);
+  const avg = (a) => a.length ? a.reduce((s, x) => s + x, 0) / a.length : null;
+  const rs = (a) => a.map((t) => t.r).filter(Number.isFinite);
+  const grossW = wins.reduce((s, t) => s + t.pnl, 0), grossL = -losses.reduce((s, t) => s + t.pnl, 0);
+  let cum = 0, peak = 0, dd = 0, ddPct = 0;
+  for (const t of done) { cum += t.pnl; peak = Math.max(peak, cum); if (peak - cum > dd) { dd = peak - cum; ddPct = (dd / (start + peak)) * 100; } }
+  return { n: done.length, winRate: done.length ? (wins.length / done.length) * 100 : null, net: done.reduce((s, t) => s + t.pnl, 0),
+    avgWinR: avg(rs(wins)), avgLossR: avg(rs(losses)), pf: grossL > 0 ? grossW / grossL : grossW > 0 ? Infinity : null,
+    exp: avg(rs(done)), dd, ddPct };
+}
+let statGroup = "all", showLog = false;
+window.setGroup = (g) => { statGroup = g; render(); };
+window.toggleLog = () => { showLog = !showLog; render(); };
+function statsCard(rows) {
+  const groups = [["all", "All"], ["morning", "Morning"], ["hot", "🔥 Hot"], ["global", "🌐 Wide"]];
+  const sel = statGroup === "all" ? rows : rows.filter((t) => t.src === statGroup);
+  const st = tradeStats(sel, data.start), few = st.n < 10;
+  const v = (x, f) => x == null || !Number.isFinite(x) && x !== Infinity ? "-" : f(x);
+  const cell = (label, val, c = "") => `<div class="stat"><span class="label">${label}</span><b class="${c}" style="${few && st.n ? "opacity:.6" : ""}">${val}</b></div>`;
+  return `<h2>Stats</h2><div class="card">
+    <div class="seg" style="margin:0 0 10px">${groups.map(([k, l]) => `<button class="${statGroup === k ? "on" : ""}" onclick="setGroup('${k}')">${l}</button>`).join("")}</div>
+    ${!st.n ? `<div class="empty">No closed trades${statGroup === "all" ? "" : ` from ${esc(SRC[statGroup])}`} yet.</div>` : `
+    <div class="grid">
+      ${cell("Closed trades", `${st.n} · ${Math.round(st.winRate)}% win`)}
+      ${cell("Net result", signed(st.net), cls(st.net))}
+      ${cell("Average win", v(st.avgWinR, fmtR), "pos")}
+      ${cell("Average loss", v(st.avgLossR, fmtR), "neg")}
+      ${cell("Profit factor", v(st.pf, (x) => x === Infinity ? "∞ (no losses)" : x.toFixed(2)), st.pf >= 1 ? "pos" : st.pf != null ? "neg" : "")}
+      ${cell("Expectancy / trade", v(st.exp, fmtR), cls(st.exp))}
+      ${cell("Max drawdown", st.dd > 0 ? `${money(-st.dd)} (−${st.ddPct.toFixed(2)}%)` : "none", st.dd > 0 ? "neg" : "")}
+    </div>
+    ${few ? `<div class="sub amber" style="margin-top:8px">Only ${st.n} trade${st.n === 1 ? "" : "s"}: too few to trust these numbers yet (10+ needed).</div>` : ""}`}
+    <div class="sub" style="margin-top:8px">Profit factor = money won ÷ money lost. Expectancy = average result per trade in R (1R = the risk taken). Drawdown = biggest drop from a high, on closed trades.</div>
+  </div>`;
+}
 function tradesView() {
-  const log = [...(data?.wallet?.log || [])].reverse();
+  const w = data?.wallet || {}, log = w.log || [];
   if (!log.length) return `<div class="card empty">No trades yet. The judge has to be confident enough first.</div>`;
-  return `<div class="card">${log.map((t) => `
+  const rows = tradeRows(w).reverse();
+  const shown = statGroup === "all" ? rows : rows.filter((t) => t.src === statGroup);
+  return `${statsCard(rows.slice().reverse())}
+  <h2>Trades${statGroup === "all" ? "" : ` · ${esc(SRC[statGroup])}`}</h2>
+  <div class="card">${shown.length ? shown.map((t) => `
     <div class="row" style="align-items:flex-start"><div style="flex:1">
-      <div><span class="badge ${t.type === "buy" ? "buy" : "sell"}">${t.type === "buy" ? "BUY" : "SELL"}</span> <span class="sym">${esc(t.symbol)}</span> <span class="sub">${esc(t.date)}</span></div>
-      <div class="sub">${t.qty} @ ${money(t.price)}${t.why ? ` · ${esc(t.why)}` : ""}${t.fee ? ` · fee ${money(t.fee)}` : ""}</div>
+      <div><span class="sym">${esc(t.symbol)}${srcMark(t.src)}</span> <span class="sub">${esc(t.date)}</span> ${t.open ? `<span class="badge buy">OPEN</span>` : `<span class="badge ${t.why === "target" ? "buy" : t.why === "stop" ? "sell" : ""}">${esc(EXIT[t.why] || t.why || "-")}</span>`}</div>
+      <div class="sub">${t.qty} · ${money(t.entry)} → ${t.open ? `${money(t.now)} now` : money(t.exit)}${t.mins != null ? ` · ${held(t.mins)}` : ""}</div>
+      ${t.buy?.reason ? `<div class="reason" dir="auto">${esc(t.buy.reason)}</div>` : ""}
+    </div><div style="text-align:right"><div class="${cls(t.pnl)}" style="font-weight:700">${signed(t.pnl)}</div><div class="sub ${cls(t.r)}">${fmtR(t.r)}</div>${t.open && Number.isFinite(t.lastTs) ? `<div class="sub">as of ${asOf(t.lastTs)}</div>` : ""}</div></div>`).join("") : `<div class="empty">No trades in this group yet.</div>`}</div>
+  <button class="ghost" style="width:100%" onclick="toggleLog()">${showLog ? "Hide details" : "Show details (every buy and sell)"}</button>
+  ${showLog ? `<div class="card">${[...log].reverse().map((t) => `
+    <div class="row" style="align-items:flex-start"><div style="flex:1">
+      <div><span class="badge ${t.type === "buy" ? "buy" : "sell"}">${t.type === "buy" ? "BUY" : "SELL"}</span> <span class="sym">${esc(t.symbol)}${srcMark(t.src)}</span> <span class="sub">${esc(t.date)}${Number.isFinite(t.ts) ? ` ${asOf(t.ts)}` : ""}</span></div>
+      <div class="sub">${t.qty} @ ${money(t.price)}${t.why ? ` · ${esc(t.exit || t.why)}` : ""}${t.fee ? ` · fee ${money(t.fee)}` : ""}${t.type === "buy" && t.stop ? ` · stop ${money(t.stop)} · target ${money(t.target)}` : ""}</div>
       ${t.reason ? `<div class="reason" dir="auto">${esc(t.reason)}</div>` : ""}
-    </div>${t.type === "sell" ? `<div class="${cls(t.pnl)}" style="font-weight:700">${signed(t.pnl)}</div>` : ""}</div>`).join("")}</div>`;
+    </div>${t.type === "sell" ? `<div class="${cls(t.pnl)}" style="font-weight:700">${signed(t.pnl)}</div>` : ""}</div>`).join("")}</div>` : ""}`;
 }
 
 function runsView() {
