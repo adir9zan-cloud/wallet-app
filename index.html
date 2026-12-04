@@ -247,11 +247,30 @@ const runLabel = (r) => {
   return r.event === "workflow_dispatch" ? (r.name === "listener" ? "Listener" : "Manual") : r.event;
 };
 
+// ---------- health: failed runs and silence during market hours ----------
+function healthCard() {
+  const runs = data?.runs || [], now = Date.now();
+  const failed = runs.filter((r) => r.status === "completed" && r.conclusion === "failure" && now - Date.parse(r.created_at) < 24 * 3600e3);
+  const ny = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+  const part = (t) => ny.find((x) => x.type === t)?.value; const min = Number(part("hour")) * 60 + Number(part("minute"));
+  const marketHours = !["Sat", "Sun"].includes(part("weekday")) && min >= 9 * 60 + 50 && min <= 16 * 60;
+  const lastWallet = runs.find((r) => r.name === "wallet" && r.status === "completed" && r.conclusion === "success" && /wallet (scan|manage|close|premarket|auto)/.test(r.display_title || ""));
+  const quietMin = lastWallet ? Math.round((now - Date.parse(lastWallet.updated_at || lastWallet.created_at)) / 60000) : null;
+  const items = [];
+  if (failed.length) items.push(`${failed.length} run${failed.length > 1 ? "s" : ""} failed in the last 24 h (latest: ${esc(runLabel(failed[0]))}, ${ago(failed[0].created_at)}).`);
+  if (marketHours && runs.length && (quietMin == null || quietMin > 30)) items.push(quietMin == null ? "No successful wallet run found recently." : `No successful wallet run for ${quietMin} minutes during market hours.`);
+  if (!items.length) return "";
+  return `<div class="card err" onclick="go('runs')" style="cursor:pointer"><b>⚠️ Something needs attention</b>${items.map((x) => `<div class="sub" style="margin-top:4px">${x}</div>`).join("")}<div class="sub" style="margin-top:6px">Tap to see the runs.</div></div>`;
+}
+// an unexpected error inside the app is shown, never silent
+window.addEventListener("error", (e) => { toast = `App error: ${e.message}`; try { render(); } catch {} });
+window.addEventListener("unhandledrejection", (e) => { toast = `App error: ${e.reason?.message || e.reason}`; try { render(); } catch {} });
+
 // ---------- screens ----------
 function homeView() {
   if (!data?.wallet) return `<div class="card empty">No wallet.json in the repo yet. It appears after the first run.</div>`;
   const w = data.wallet, s = summary(w, data.start), total = s.equity - data.start, last = data.runs[0];
-  return `
+  return `${healthCard()}
   <div class="card">
     <div class="label">Paper wallet value</div>
     <div class="big">${money(s.equity)}</div>
