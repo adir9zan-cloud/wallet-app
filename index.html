@@ -238,8 +238,8 @@ function proposalsCard() {
   const ps = Object.entries(data?.wallet?.proposals || {});
   if (!ps.length) return "";
   return `<h2>Waiting for your approval</h2><div class="card">${ps.map(([sym, p]) => `
-    <div class="row"><div><div class="sym">${esc(sym)}${p.hot ? " 🔥" : ""}${p.global ? " 🌐" : ""} <span class="sub">${expiresIn(p.created)}</span></div><div class="sub">${p.qty} shares · entry ${money(p.entry)} · stop ${money(p.stop)} · target ${money(p.target)}</div>
-      <div class="reason" dir="auto">${esc(p.reason || "")}</div>${votesBox(p.votes, "p-" + (p.id || sym))}</div></div>`).join("")}
+    <div class="row"><div><div class="sym">${esc(sym)}${p.hot ? " 🔥" : ""}${p.global ? " 🌐" : ""}${p.against ? " ⚡" : ""} <span class="sub">${expiresIn(p.created)}</span></div><div class="sub">${p.qty} shares · entry ${money(p.entry)} · stop ${money(p.stop)} · target ${money(p.target)}</div>
+      ${p.against ? `<div class="sub amber">⚡ Against the market: the market is weak today, this stock beats SPY${Number.isFinite(p.vsSpy) ? ` by ${p.vsSpy}%` : ""}.</div>` : ""}<div class="reason" dir="auto">${esc(p.reason || "")}</div>${votesBox(p.votes, "p-" + (p.id || sym))}</div></div>`).join("")}
     <button class="ghost" style="width:100%;margin-top:8px" onclick="openBot()">Approve / Reject in Telegram</button></div>`;
 }
 
@@ -360,7 +360,7 @@ function homeView() {
   ${last ? `<div class="card"><div class="row"><div><div class="label">Last cloud run</div><div>${runIcon(last)} ${runLabel(last)} · ${ago(last.created_at)}</div></div><button class="ghost" onclick="go('runs')">All runs</button></div></div>` : ""}
   <h2>Open positions</h2>
   <div class="card">${s.positions.length ? s.positions.map(([sym, p]) => { const o = openPnl(p); return `
-    <div class="row" style="align-items:flex-start"><div><div class="sym">${esc(sym)}</div><div class="sub">${p.qty} @ ${money(p.entry)}</div>
+    <div class="row" style="align-items:flex-start"><div><div class="sym">${esc(sym)}${p.against ? " ⚡" : ""}</div><div class="sub">${p.qty} @ ${money(p.entry)}</div>
       <div class="sub">now ${money(pxOf(p))}${Number.isFinite(p.lastTs) ? ` · as of ${asOf(p.lastTs)} scan` : " · no scan price yet"}</div></div>
     <div style="text-align:right"><div class="${cls(o.usd)}" style="font-weight:700">${signed(o.usd)}${o.r != null ? ` · ${fmtR(o.r)}` : ""}</div><div class="sub">${money(p.qty * pxOf(p))}</div>
       <div class="sub">stop ${money(p.stop)}${p.stop >= p.entry ? " (breakeven)" : ""}${p.target ? ` · target ${money(p.target)}` : ""}</div></div></div>${votesBox(p.votes, "o-" + sym + "-" + (p.openTs || ""))}`; }).join("") : `<div class="empty">No open positions</div>`}</div>
@@ -380,7 +380,8 @@ function actionsCard() {
 }
 
 // ---------- trades: one row per trade, stats by group ----------
-const SRC = { morning: "Morning S&P", hot: "🔥 Hot movers", global: "🌐 Market-wide" };
+const SRC = { morning: "Morning S&P", hot: "🔥 Hot movers", global: "🌐 Market-wide", against: "⚡ Against the market" };
+const inGroup = (t, g) => g === "all" || (g === "against" ? t.against : t.src === g);
 const srcMark = (src) => src === "global" ? " 🌐" : src === "hot" ? " 🔥" : "";
 const EXIT = { stop: "stop", target: "target", breakeven: "breakeven", close: "close" };
 const held = (min) => !Number.isFinite(min) ? "" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
@@ -394,14 +395,14 @@ function tradeRows(w) {
       const entry = x.entry ?? b?.price, initStop = x.initStop ?? b?.stop, risk = entry - initStop;
       const r = Number.isFinite(x.r) ? x.r : risk > 0 ? (x.price - entry) / risk : null;
       const mins = Number.isFinite(x.heldMin) ? x.heldMin : Number.isFinite(x.ts) && Number.isFinite(b?.ts) ? Math.round((x.ts - b.ts) / 60) : null;
-      rows.push({ symbol: x.symbol, date: x.date, entry, exit: x.price, qty: x.qty, pnl: x.pnl, r, mins, why: x.exit || (x.why === "stop" && Number.isFinite(entry) && Number.isFinite(x.price) && b?.stop >= entry ? "breakeven" : x.why), src: x.src || b?.src || "morning", buy: b, sell: x });
+      rows.push({ against: !!(x.against ?? b?.against), symbol: x.symbol, date: x.date, entry, exit: x.price, qty: x.qty, pnl: x.pnl, r, mins, why: x.exit || (x.why === "stop" && Number.isFinite(entry) && Number.isFinite(x.price) && b?.stop >= entry ? "breakeven" : x.why), src: x.src || b?.src || "morning", buy: b, sell: x });
     }
   }
   for (const [sym, bs] of Object.entries(open)) for (const b of bs) {
     const p = w.positions?.[sym];
     if (!p) continue;
     const o = openPnl(p);
-    rows.push({ symbol: sym, date: b.date, entry: p.entry, exit: null, now: pxOf(p), qty: p.qty, pnl: o.usd, r: o.r, open: true, mins: Number.isFinite(p.lastTs) && Number.isFinite(p.openTs) ? Math.round((p.lastTs - p.openTs) / 60) : null, src: p.src || b.src || "morning", buy: b, lastTs: p.lastTs });
+    rows.push({ against: !!p.against, symbol: sym, date: b.date, entry: p.entry, exit: null, now: pxOf(p), qty: p.qty, pnl: o.usd, r: o.r, open: true, mins: Number.isFinite(p.lastTs) && Number.isFinite(p.openTs) ? Math.round((p.lastTs - p.openTs) / 60) : null, src: p.src || b.src || "morning", buy: b, lastTs: p.lastTs });
   }
   return rows;
 }
@@ -421,8 +422,8 @@ let statGroup = "all", showLog = false;
 window.setGroup = (g) => { statGroup = g; render(); };
 window.toggleLog = () => { showLog = !showLog; render(); };
 function statsCard(rows) {
-  const groups = [["all", "All"], ["morning", "Morning"], ["hot", "🔥 Hot"], ["global", "🌐 Wide"]];
-  const sel = statGroup === "all" ? rows : rows.filter((t) => t.src === statGroup);
+  const groups = [["all", "All"], ["morning", "Morning"], ["hot", "🔥 Hot"], ["global", "🌐 Wide"], ["against", "⚡ Vs mkt"]];
+  const sel = rows.filter((t) => inGroup(t, statGroup));
   const st = tradeStats(sel, data.start), few = st.n < 10;
   const v = (x, f) => x == null || !Number.isFinite(x) && x !== Infinity ? "-" : f(x);
   const cell = (label, val, c = "") => `<div class="stat"><span class="label">${label}</span><b class="${c}" style="${few && st.n ? "opacity:.6" : ""}">${val}</b></div>`;
@@ -438,6 +439,7 @@ function statsCard(rows) {
       ${cell("Expectancy / trade", v(st.exp, fmtR), cls(st.exp))}
       ${cell("Max drawdown", st.dd > 0 ? `${money(-st.dd)} (−${st.ddPct.toFixed(2)}%)` : "none", st.dd > 0 ? "neg" : "")}
     </div>
+    ${statGroup === "against" ? `<div class="sub" style="margin-top:8px">⚡ = bought on a day the market agent was against longs, because the stock beat SPY by 3%+. If these lose over 10+ trades, the exception can be turned off.</div>` : ""}
     ${few ? `<div class="sub amber" style="margin-top:8px">Only ${st.n} trade${st.n === 1 ? "" : "s"}: too few to trust these numbers yet (10+ needed).</div>` : ""}`}
     <div class="sub" style="margin-top:8px">Profit factor = money won ÷ money lost. Expectancy = average result per trade in R (1R = the risk taken). Drawdown = biggest drop from a high, on closed trades.</div>
   </div>`;
@@ -464,19 +466,22 @@ function nearCard(w) {
   </div>`;
 }
 // ---------- decisions: every stock the agents looked at (journal.json), with who said yes or no ----------
-const ACT = { TRADE: ["bought", "buy"], PROPOSED: ["proposed", "buy"], BLOCKED: ["blocked by a rule", "sell"], PASS: ["passed", ""] };
+const ACT = { TRADE: ["bought", "buy"], PROPOSED: ["proposed", "buy"], BLOCKED: ["blocked by a rule", "sell"], PASS: ["passed", ""],
+  MARKET_VETO: ["stopped: market against", "sell"], BELOW_TREND: ["below trend", ""] };
+const after = (f) => !f ? "" : f.retClose != null ? `price by the close ${f.retClose >= 0 ? "+" : ""}${f.retClose}%` : f.ret60 != null ? `price 1 hour later ${f.ret60 >= 0 ? "+" : ""}${f.ret60}%` : "";
 let showAllDecisions = false;
 window.toggleDecisions = () => { showAllDecisions = !showAllDecisions; render(); };
 function decisionsCard() {
-  const es = (data?.journal?.entries || []).filter((e) => e.detail?.answers);
+  const es = (data?.journal?.entries || []).filter((e) => e.detail?.answers || e.action === "MARKET_VETO" || e.action === "BELOW_TREND");
   if (!es.length) return `<h2>🗳️ Agent decisions</h2><div class="card"><div class="empty">Every stock the agents look at appears here, with each agent's vote and reason.</div></div>`;
   const day = es.at(-1).date, list = es.filter((e) => e.date === day).reverse(), shown = showAllDecisions ? list : list.slice(0, 8);
   return `<h2>🗳️ Agent decisions · ${day === nyToday() ? "today" : esc(day)}</h2><div class="card">${shown.map((e) => {
     const v = votesFromDetail(e.detail), [label, b] = ACT[e.action] || [e.action, ""], t = Number.isFinite(e.ts) ? asOf(e.ts) : "";
-    const gate = e.gate && !/ORDER|PASS$/.test(e.gate) ? e.gate.replace(/^\S+: (blocked, )?/, "") : "";
+    const gate = e.gate && !/ORDER|PASS$/.test(e.gate) ? e.gate.replace(/^\S+: (blocked, )?/, "") : "", fol = !e.traded ? after(e.follow) : "";
     return `<div class="row" style="align-items:flex-start"><div style="flex:1">
-      <div><span class="sym">${esc(e.symbol)}${e.global ? " 🌐" : e.hot ? " 🔥" : ""}</span> <span class="badge ${b}">${esc(label)}</span> <span class="sub">${esc(t)}</span></div>
-      ${e.detail?.judge?.reason ? `<div class="reason" dir="auto">${esc(e.detail.judge.reason)}</div>` : ""}${gate ? `<div class="sub">${esc(gate)}</div>` : ""}
+      <div><span class="sym">${esc(e.symbol)}${e.global ? " 🌐" : e.hot ? " 🔥" : ""}${e.against ? " ⚡" : ""}</span> <span class="badge ${b}">${esc(label)}</span> <span class="sub">${esc(t)}</span></div>
+      ${e.detail?.judge?.reason ? `<div class="reason" dir="auto">${esc(e.detail.judge.reason)}</div>` : ""}${gate ? `<div class="sub">${esc(gate)}</div>` : ""}${e.action === "BELOW_TREND" ? `<div class="sub">screen ${e.screen ?? "-"} · not sent to the agents</div>` : ""}
+      ${fol ? `<div class="sub ${cls(e.follow.retClose ?? e.follow.ret60)}">${esc(fol)}</div>` : ""}
       ${votesBox(v, "d-" + e.id)}</div></div>`; }).join("")}
     ${list.length > 8 ? `<button class="ghost" style="width:100%;margin-top:8px" onclick="toggleDecisions()">${showAllDecisions ? "Show fewer" : `Show all ${list.length}`}</button>` : ""}</div>`;
 }
@@ -484,14 +489,14 @@ function tradesView() {
   const w = data?.wallet || {}, log = w.log || [];
   if (!log.length) return `<div class="card empty">No trades yet. The judge has to be confident enough first.</div>${decisionsCard()}${nearCard(w)}`;
   const rows = tradeRows(w).reverse();
-  const shown = statGroup === "all" ? rows : rows.filter((t) => t.src === statGroup);
+  const shown = rows.filter((t) => inGroup(t, statGroup));
   return `${statsCard(rows.slice().reverse())}
   ${decisionsCard()}
   ${nearCard(w)}
   <h2>Trades${statGroup === "all" ? "" : ` · ${esc(SRC[statGroup])}`}</h2>
   <div class="card">${shown.length ? shown.map((t) => `
     <div class="row" style="align-items:flex-start"><div style="flex:1">
-      <div><span class="sym">${esc(t.symbol)}${srcMark(t.src)}</span> <span class="sub">${esc(t.date)}</span> ${t.open ? `<span class="badge buy">OPEN</span>` : `<span class="badge ${t.why === "target" ? "buy" : t.why === "stop" ? "sell" : ""}">${esc(EXIT[t.why] || t.why || "-")}</span>`}</div>
+      <div><span class="sym">${esc(t.symbol)}${srcMark(t.src)}${t.against ? " ⚡" : ""}</span> <span class="sub">${esc(t.date)}</span> ${t.open ? `<span class="badge buy">OPEN</span>` : `<span class="badge ${t.why === "target" ? "buy" : t.why === "stop" ? "sell" : ""}">${esc(EXIT[t.why] || t.why || "-")}</span>`}</div>
       <div class="sub">${t.qty} · ${money(t.entry)} → ${t.open ? `${money(t.now)} now` : money(t.exit)}${t.mins != null ? ` · ${held(t.mins)}` : ""}</div>
       ${t.buy?.reason ? `<div class="reason" dir="auto">${esc(t.buy.reason)}</div>` : ""}
       ${votesBox(t.buy?.votes || (t.open ? data.wallet.positions?.[t.symbol]?.votes : null), "t-" + t.symbol + "-" + (t.buy?.ts || t.date))}
