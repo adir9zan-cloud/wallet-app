@@ -140,7 +140,7 @@ async function refresh() {
     const R = { start: num(rules, "startingCash") || 10000, universe: str(rules, "universe"), riskPct: num(rules, "riskPct"), maxOpen: num(rules, "maxOpen"),
       maxTradesPerDay: num(rules, "maxTradesPerDay"), dailyLossPct: num(rules, "dailyLossPct"), minConfidence: num(rules, "minConfidence"), minAgree: num(rules, "minAgree"), minRR: num(rules, "minRR") };
     const st = json(settingsTxt) || {};
-    const settings = { auto: st.auto === true, risk: OPTS.risk.includes(Number(st.risk)) ? Number(st.risk) : 0.5, loss: OPTS.loss.includes(Number(st.loss)) ? Number(st.loss) : 2, trades: OPTS.trades.includes(Number(st.trades)) ? Number(st.trades) : 5, updated: st.updated || null };
+    const settings = { auto: st.auto === true, risk: OPTS.risk.includes(Number(st.risk)) ? Number(st.risk) : 0.5, loss: OPTS.loss.includes(Number(st.loss)) ? Number(st.loss) : 2, trades: OPTS.trades.includes(Number(st.trades)) ? Number(st.trades) : 5, updated: st.updated || null, vetoException: st.vetoException !== false };
     data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), journal: json(journalTxt), chat: json(chatTxt), runs,
       runsNote: runsRes && !runsRes.ok ? "GitHub limits how often run status can be checked without a token. Try again in a few minutes." : "", at: new Date().toISOString() };
   } catch (e) {
@@ -208,6 +208,7 @@ function controlsCard() {
     ${group("risk", "Risk per trade", OPTS.risk, (v) => v + "%")}
     ${group("loss", "Daily loss limit", OPTS.loss, (v) => v + "%")}
     ${group("trades", "Max new trades per day", OPTS.trades, (v) => String(v))}
+    <div class="sub" style="margin-top:12px">⚡ Veto exception: <b>${data?.settings?.vetoException === false ? "off" : "on"}</b> (on weak-market days, stocks beating SPY by 3%+ may still go to the agents). Change it from the 💬 Chat.</div>
     ${s.loss < 2 * s.risk ? `<div class="card err" style="margin:12px 0 0">⚠️ The daily loss limit is less than 2× the risk per trade: one losing trade would stop trading for the day.</div>` : ""}
     <div class="sub" style="margin-top:12px">${saving ? '<span class="spin">◌</span> Saving…' : locked ? "🔒 Needs your GitHub token (tap any button to add it)." : "Changes apply from the next scan."}
     ${st ? ` · AI calls today: <b>${st.aiCalls || 0}</b>${st.halted ? ' · <span class="neg">daily limit hit</span>' : ""}` : ""}</div>
@@ -776,7 +777,7 @@ window.undoApp = async () => {
   try { if (await dispatchChat({ action: "undo_app" }, "app")) { tab = "chat"; toast = "Undoing… (a minute or two). Then close and reopen the app."; } } catch (e) { toast = "Not sent: " + e.message; }
   render();
 };
-const fmtMsg = (t) => esc(t).replace(/\n/g, "<br>");
+const fmtMsg = (t) => esc(t).replace(/\*\*([^*\n]+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>"); // **bold** from the bot, after escaping
 const CARD_STATE = { done: "✅ Done", cancelled: "Cancelled", failed: "❌ Not changed", expired: "Replaced by a newer message (not changed)" };
 function chatLog() {
   const ms = chatMsgs().slice(-60), pend = data?.chat?.pending?.id;
