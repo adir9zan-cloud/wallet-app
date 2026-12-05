@@ -432,6 +432,33 @@ function tradeStats(rows, start) {
 let statGroup = "all", showLog = false;
 window.setGroup = (g) => { statGroup = g; render(); };
 window.toggleLog = () => { showLog = !showLog; render(); };
+// ---------- 📈 performance: from the daily equity log (one row per close) ----------
+function perfOf(w, start) {
+  const eq = (w?.equityLog || []).filter((e) => Number.isFinite(e.equity)); if (!eq.length) return null;
+  const pc = (a, b) => (b > 0 ? Math.round((a / b - 1) * 10000) / 100 : null);
+  let prev = start, peak = start, best = null, worst = null, dd = 0, ddTo = null, up = 0, down = 0;
+  for (const e of eq) { const usd = Math.round((e.equity - prev) * 100) / 100; if (usd > 0) up++; else if (usd < 0) down++; if (!best || usd > best.usd) best = { usd, date: e.date }; if (!worst || usd < worst.usd) worst = { usd, date: e.date };
+    peak = Math.max(peak, e.equity); const d = pc(e.equity, peak); if (d < dd) { dd = d; ddTo = e.date; } prev = e.equity; }
+  const last = eq.at(-1), s0 = eq.find((e) => e.spy > 0)?.spy, wk = eq.length > 5 ? eq.at(-6) : null;
+  let run = 0; for (const x of (w.log || []).filter((x) => x.type === "sell" && Number.isFinite(x.pnl))) run = x.pnl > 0 ? (run > 0 ? run + 1 : 1) : (run < 0 ? run - 1 : -1);
+  return { days: eq.length, total: pc(last.equity, start), usd: Math.round((last.equity - start) * 100) / 100, spy: s0 && last.spy ? pc(last.spy, s0) : null,
+    week: wk ? pc(last.equity, wk.equity) : pc(last.equity, start), weekSpy: wk?.spy && last.spy ? pc(last.spy, wk.spy) : s0 && last.spy ? pc(last.spy, s0) : null, dd, ddTo, best, worst, up, down, run };
+}
+const sgn = (x) => (x == null ? "-" : `${x >= 0 ? "+" : ""}${x}`);
+function perfCard() {
+  const P = perfOf(data?.wallet, data?.start || 10000);
+  if (!P) return "";
+  const vs = P.total != null && P.spy != null ? Math.round((P.total - P.spy) * 100) / 100 : null;
+  return `<h2>📈 Performance</h2><div class="card">
+    <div class="row"><div class="sub">Since the start (${P.days} days)</div><div><b class="${cls(P.total)}">${sgn(P.total)}%</b> <span class="sub">${sgn(P.usd)}$</span></div></div>
+    <div class="row"><div class="sub">SPY in the same days</div><div class="${cls(P.spy)}">${sgn(P.spy)}%${vs != null ? ` <span class="sub">· you ${vs >= 0 ? "ahead by" : "behind by"} ${Math.abs(vs)}%</span>` : ""}</div></div>
+    <div class="row"><div class="sub">This week</div><div><span class="${cls(P.week)}">${sgn(P.week)}%</span> <span class="sub">SPY ${sgn(P.weekSpy)}%</span></div></div>
+    <div class="row"><div class="sub">Max drawdown</div><div class="${P.dd < 0 ? "neg" : ""}">${P.dd}%${P.ddTo ? ` <span class="sub">(${esc(P.ddTo)})</span>` : ""}</div></div>
+    <div class="row"><div class="sub">Best / worst day</div><div><span class="pos">${sgn(P.best?.usd)}$</span> / <span class="${cls(P.worst?.usd)}">${sgn(P.worst?.usd)}$</span></div></div>
+    <div class="row"><div class="sub">Days up / down</div><div>${P.up} / ${P.down}</div></div>
+    <div class="row"><div class="sub">Streak</div><div>${P.run > 0 ? `${P.run} wins in a row` : P.run < 0 ? `${-P.run} losses in a row` : "no trades yet"}</div></div></div>`;
+}
+
 function statsCard(rows) {
   const groups = [["all", "All"], ["morning", "Morning"], ["hot", "🔥 Hot"], ["global", "🌐 Wide"], ["against", "⚡ Vs mkt"]];
   const sel = rows.filter((t) => inGroup(t, statGroup));
@@ -502,7 +529,7 @@ function tradesView() {
   if (!log.length) return `<div class="card empty">No trades yet. The judge has to be confident enough first.</div>${decisionsCard()}${nearCard(w)}`;
   const rows = tradeRows(w).reverse();
   const shown = rows.filter((t) => inGroup(t, statGroup));
-  return `${statsCard(rows.slice().reverse())}
+  return `${perfCard()}${statsCard(rows.slice().reverse())}
   ${decisionsCard()}
   ${nearCard(w)}
   <h2>Trades${statGroup === "all" ? "" : ` · ${esc(SRC[statGroup])}`}</h2>
@@ -538,7 +565,7 @@ const METHOD_INFO = {
 };
 // ---------- Learning (learning.json, written by the cloud) ----------
 const BAND_NAME = { open: "09:30-11:00", "late-morning": "11:00-12:00", midday: "12:00-14:30", late: "after 14:30" };
-const showParam = (k, v) => k === "be1R" ? (v ? "stop to entry at +1R" : "exits as planned") : k === "avoidBands" ? (v?.length ? "skip " + v.map((b) => BAND_NAME[b] || b).join(", ") : "skip nothing")
+const showParam = (k, v) => k === "minConfBy" ? (Object.keys(v || {}).length ? Object.entries(v).map(([g, c]) => `judge ${c} on ${g} days`).join(", ") : "same bar every day") : k === "be1R" ? (v ? "stop to entry at +1R" : "exits as planned") : k === "avoidBands" ? (v?.length ? "skip " + v.map((b) => BAND_NAME[b] || b).join(", ") : "skip nothing")
   : k === "trendMarginPct" ? `${v}% above trend` : k === "minConfidence" ? `judge confidence ${v}` : k === "screenMin" ? `screen score ${v}` : `${k} ${v}`;
 async function undoLearned() {
   if (!cfg.token) { tab = "settings"; toast = "To undo, paste your GitHub token below and tap Save."; render(); return; }
@@ -549,6 +576,14 @@ async function undoLearned() {
     toast = "Undoing… (about a minute). Telegram will confirm."; setTimeout(refresh, 60000); setTimeout(refresh, 120000);
   } catch (e) { toast = "Not undone: " + e.message; }
   render(); setTimeout(() => { toast = ""; render(); }, 6000);
+}
+// ---------- 🔁 what-if: the same days replayed with other settings (information only) ----------
+function whatIfCard() {
+  const t = data?.learning?.whatIf;
+  if (!t?.rows?.length) return `<h2>🔁 What-if</h2><div class="card"><div class="empty">After each close, the last ${t?.days ?? 30} days are replayed with other settings (judge confidence, exits, targets, the ⚡ exception), using real and simulated trades. Ask the chat for any other replay.</div></div>`;
+  const now = t.rows[0];
+  return `<h2>🔁 What-if · last ${t.days} days</h2><div class="card">${t.rows.map((r, i) => `<div class="row"><div class="sub">${esc(r.label)}</div><div style="text-align:right">${r.n ? `<b class="${cls(r.totalR)}">${fmtR(r.totalR)}</b> <span class="sub">${r.n} trades · ${r.winRate}% wins${r.usd != null ? ` · ${sgn(r.usd)}$` : ""}${i && now.n ? ` · ${r.totalR >= now.totalR ? "▲" : "▼"}` : ""}</span>` : `<span class="sub">no trades</span>`}${r.skipped ? `<div class="sub">${r.skipped} without data</div>` : ""}</div></div>`).join("")}
+    <div class="sub" style="margin-top:6px">Replays of real and simulated trades. Nothing changes from this table; small numbers are not a conclusion. Ask the chat for any other "what if".</div></div>`;
 }
 function learningCard() {
   const L = data?.learning;
@@ -565,6 +600,7 @@ function learningCard() {
     <div class="row"><div class="sub">Above trend by</div><div>${p.trendMarginPct ?? 0}%</div></div>
     <div class="row"><div class="sub">Skipped times</div><div>${p.avoidBands?.length ? p.avoidBands.map((b) => esc(BAND_NAME[b] || b)).join(", ") : "none"}</div></div>
     <div class="row"><div class="sub">Exit style</div><div>${p.be1R ? "stop to entry at +1R" : "as planned"}</div></div>
+    <div class="row"><div class="sub">By market type</div><div>${Object.keys(p.minConfBy || {}).length ? Object.entries(p.minConfBy).map(([g, c]) => `judge ${c} on ${esc(g)} days`).join(", ") : "same bar every day"}</div></div>
     <div class="row"><div class="sub">Shadow trades graded</div><div>${L.shadows ?? 0} <span class="sub">(simulated)</span></div></div>
     ${L.exits?.n ? `<div class="reason">Exits tested on ${L.exits.n} real + simulated trades: as planned <b class="${cls(L.exits.plan)}">${fmtR(L.exits.plan)}</b> · stop to entry at +1R <b class="${cls(L.exits.be1R)}">${fmtR(L.exits.be1R)}</b>${L.exits.n < 30 ? ` <span class="sub">(changes only from 30)</span>` : ""}</div>` : ""}
     ${L.trial ? `<div class="reason amber">On trial since ${esc(L.trial.date)}: ${esc(showParam(L.trial.param, L.trial.to))}. Undone automatically if results get worse.</div>` : ""}
@@ -606,6 +642,7 @@ function agentsView() {
   return `
   <div class="card"><div class="sub">Each scan: code screens stocks first → market agent → 6 method agents vote → if ${R.minAgree ?? 2}+ say LONG, the bear argues against → the judge (Opus) decides → the code gate checks every rule before any order.</div></div>
   ${learningCard()}
+  ${whatIfCard()}
   <h2>Method agents</h2>
   <div class="card">${names.map((m) => { const g = by[m]; const st = status(m); const k = t?.methods?.[m]?.strikes || 0; return `
     <div class="row" style="align-items:flex-start"><div style="flex:1"><div><span class="sym">${m}</span> ${badge(st)}${k ? ` <span class="amber" style="font-size:12px">${k} strike${k > 1 ? "s" : ""}</span>` : ""}</div>
