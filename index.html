@@ -44,6 +44,14 @@ nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:rgba(17,22,29
 nav button{flex:1;background:none;color:var(--dim);border-radius:0;padding:10px 0 12px;font-size:11px;font-weight:600}
 nav button span{display:block;font-size:22px;line-height:1.2}
 nav button.on{color:var(--blue)}
+.msg{max-width:86%;padding:10px 12px;border-radius:16px;margin:6px 0;line-height:1.4;font-size:15px;white-space:normal;word-wrap:break-word}
+.msg.you{margin-left:auto;background:var(--blue);color:#fff;border-bottom-right-radius:4px}
+.msg.bot{background:var(--card);border:1px solid var(--line);border-bottom-left-radius:4px}
+.msg .t{font-size:11px;opacity:.6;margin-top:4px}
+.ccard{margin-top:8px;padding:10px;border:1px solid var(--blue);border-radius:12px;background:rgba(80,140,255,.08)}
+.ccard .row{border:0;padding:6px 0 0}
+#chatInput{width:100%;min-height:64px;resize:vertical;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:10px;font:inherit;font-size:16px}
+.chip{display:inline-block;margin:4px 6px 0 0;padding:6px 10px;border:1px solid var(--line);border-radius:14px;font-size:13px;color:var(--dim);background:none}
 input,select{width:100%;font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px;margin:6px 0 12px}
 label{font-size:13px;color:var(--dim)}
 pre{white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--dim);margin:0}
@@ -117,11 +125,14 @@ let pendingSet = null, pendingUntil = 0; // a change sent to GitHub that is not 
 const num = (rules, key) => { const m = (rules || "").match(new RegExp(key + ":\\s*([\\d_.]+)")); return m ? Number(m[1].replace(/_/g, "")) : null; };
 const str = (rules, key) => (rules || "").match(new RegExp(key + ':\\s*"([^"]+)"'))?.[1] || null;
 
+// while you type in the chat, a refresh redraws only the messages (a full redraw would close the keyboard)
+const typing = () => tab === "chat" && document.activeElement?.id === "chatInput";
+function paint() { if (typing()) drawChat(); else render(); }
 async function refresh() {
-  loading = true; error = ""; tokenProblem = ""; render();
+  loading = true; error = ""; tokenProblem = ""; paint();
   try {
-    const [wallet, rules, wf, watch, tuning, settingsTxt, stateTxt, learnTxt, journalTxt, runsRes] = await Promise.all([
-      file("wallet.json"), file("rules.mjs"), file(`.github/workflows/${cfg.workflow}`), file("watchlist.json"), file("tuning.json"), file("settings.json"), file("state.json"), file("learning.json"), file("journal.json"),
+    const [wallet, rules, wf, watch, tuning, settingsTxt, stateTxt, learnTxt, journalTxt, chatTxt, runsRes] = await Promise.all([
+      file("wallet.json"), file("rules.mjs"), file(`.github/workflows/${cfg.workflow}`), file("watchlist.json"), file("tuning.json"), file("settings.json"), file("state.json"), file("learning.json"), file("journal.json"), file("chat.json"),
       gh(`repos/${cfg.owner}/${cfg.repo}/actions/runs?per_page=15`).catch(() => null),
     ]);
     if (wallet == null && rules == null) throw new Error(`Can't read ${cfg.owner}/${cfg.repo}. If the repo is private, make it public or add a token in Settings.`);
@@ -130,14 +141,14 @@ async function refresh() {
       maxTradesPerDay: num(rules, "maxTradesPerDay"), dailyLossPct: num(rules, "dailyLossPct"), minConfidence: num(rules, "minConfidence"), minAgree: num(rules, "minAgree"), minRR: num(rules, "minRR") };
     const st = json(settingsTxt) || {};
     const settings = { auto: st.auto === true, risk: OPTS.risk.includes(Number(st.risk)) ? Number(st.risk) : 0.5, loss: OPTS.loss.includes(Number(st.loss)) ? Number(st.loss) : 2, trades: OPTS.trades.includes(Number(st.trades)) ? Number(st.trades) : 5, updated: st.updated || null };
-    data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), journal: json(journalTxt), runs,
+    data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), journal: json(journalTxt), chat: json(chatTxt), runs,
       runsNote: runsRes && !runsRes.ok ? "GitHub limits how often run status can be checked without a token. Try again in a few minutes." : "", at: new Date().toISOString() };
   } catch (e) {
     const msg = e.message || String(e);
     if (data) { toast = `⚠️ Could not refresh (${/fetch|network|load failed/i.test(msg) ? "no connection" : msg}). Showing data from ${ago(data.at)}.`; } // keep the last data
     else error = /fetch|network|load failed/i.test(msg) ? "No connection to GitHub. Check your internet and tap ⟳." : msg;
   }
-  loading = false; if (tokenProblem && !error) toast = tokenProblem; render();
+  loading = false; if (tokenProblem && !error) toast = tokenProblem; paint();
 }
 
 async function runNow() {
@@ -675,12 +686,89 @@ function settingsView() {
     <label>Token (optional) ${cfg.token ? "– saved" : ""}</label>
     <input id="token" type="password" placeholder="github_pat_… (not the Telegram bot token)" autocapitalize="off" autocorrect="off" autocomplete="off">
     <div class="actions"><button onclick="saveSettings()">Save</button>${cfg.token ? `<button class="ghost" onclick="forget()">Remove token</button>` : ""}</div>
-    <div class="sub" style="margin-top:10px">Without a token the app shows all your data. The token (kept only on this phone) is needed to change things: the Auto-trade switch, risk buttons, notifications, Undo and ▶ Run now.</div>
-  </div>`;
+    <div class="sub" style="margin-top:10px">Without a token the app shows all your data. The token (kept only on this phone) is needed to change things: the Auto-trade switch, risk buttons, notifications, Undo, the chat and ▶ Run now.</div>
+  </div>
+  <div class="card"><div class="label" style="margin-bottom:8px">App changes from the chat</div>
+    <div class="sub">Every app change made from the chat was tested before it was published. If you don't like one, put the app back as it was before it.</div>
+    <button class="ghost" style="width:100%;margin-top:10px" onclick="undoApp()" ${chatWait ? "disabled" : ""}>↩️ Undo last app change</button></div>`;
+}
+
+// ---------- 💬 chat: one GitHub run per message (chat.yml); every change waits for your Yes ----------
+let chatWait = null, chatDraft = "", chatSent = null; // chatWait: { since, bots, kind } while a run is answering
+const chatMsgs = () => data?.chat?.messages || [];
+const botCount = () => chatMsgs().filter((m) => m.role === "bot").length;
+async function dispatchChat(inputs, kind) {
+  if (!cfg.token) { tab = "settings"; toast = "The chat needs your GitHub token (Settings below)."; render(); return false; }
+  const r = await gh(`repos/${cfg.owner}/${cfg.repo}/actions/workflows/chat.yml/dispatches`, { method: "POST", body: JSON.stringify({ ref: cfg.branch, inputs }) });
+  if (r.status === 404) throw new Error("the chat is not installed in my-wallet yet (chat.yml missing)");
+  if (r.status === 403) throw new Error("GitHub refused the token (it needs Actions: Read and write on my-wallet)");
+  if (r.status !== 204) throw new Error(`GitHub answered HTTP ${r.status}`);
+  chatWait = { since: Date.now(), bots: botCount(), kind };
+  pollChat();
+  return true;
+}
+function pollChat() {
+  setTimeout(async () => {
+    if (!chatWait) return;
+    try { const c = json(await file("chat.json")); if (c && data) data.chat = c; } catch {}
+    const limit = chatWait.kind === "app" ? 15 * 60000 : 8 * 60000;
+    if (botCount() > chatWait.bots) { chatWait = null; chatSent = null; }
+    else if (Date.now() - chatWait.since > limit) { chatWait = null; chatSent = null; toast = "No answer yet. The run may have failed: see the Runs tab on GitHub (chat)."; }
+    if (chatWait) { drawChat(); pollChat(); }
+    else if (tab === "chat") { render(); window.scrollTo(0, document.body.scrollHeight); } // the answer is in: the box and Send work again
+  }, 6000);
+}
+window.chatType = (v) => { chatDraft = v; };
+window.chatAsk = (t) => { chatDraft = t; const el = $("#chatInput"); if (el) el.value = t; };
+window.chatSend = async () => {
+  const text = ($("#chatInput")?.value ?? chatDraft).trim();
+  if (!text || chatWait) return;
+  if (text.length > 1500) { toast = "Please keep a message under 1500 characters."; render(); return; }
+  try { chatSent = text; if (await dispatchChat({ action: "message", text }, "message")) chatDraft = ""; }
+  catch (e) { chatSent = null; toast = "Not sent: " + e.message; }
+  render(); window.scrollTo(0, document.body.scrollHeight);
+};
+window.chatYes = async (id, kind) => {
+  if (chatWait) return;
+  try { await dispatchChat({ action: "confirm", card: id }, kind === "app" ? "app" : "confirm"); } catch (e) { toast = "Not sent: " + e.message; }
+  render();
+};
+window.chatNo = async (id) => { if (chatWait) return; try { await dispatchChat({ action: "cancel", card: id }, "cancel"); } catch (e) { toast = "Not sent: " + e.message; } render(); };
+window.undoApp = async () => {
+  if (!confirm("Undo the last app change made from the chat?\n\nThe app goes back to the version before it.")) return;
+  try { if (await dispatchChat({ action: "undo_app" }, "app")) { tab = "chat"; toast = "Undoing… (a minute or two). Then close and reopen the app."; } } catch (e) { toast = "Not sent: " + e.message; }
+  render();
+};
+const fmtMsg = (t) => esc(t).replace(/\n/g, "<br>");
+const CARD_STATE = { done: "✅ Done", cancelled: "Cancelled", failed: "❌ Not changed", expired: "Replaced by a newer message (not changed)" };
+function chatLog() {
+  const ms = chatMsgs().slice(-60), pend = data?.chat?.pending?.id;
+  const rows = ms.map((m) => {
+    const k = m.card, open = k && k.status === "waiting" && k.id === pend && !chatWait;
+    const card = !k ? "" : `<div class="ccard"><b>🔧 ${esc(k.title)}</b><div class="reason" dir="auto" style="color:var(--text)">${fmtMsg(k.detail)}</div>
+      ${open ? `<div class="row"><button onclick="chatYes('${esc(k.id)}','${esc(k.kind)}')" style="flex:1;margin-right:8px">Yes, change it</button><button class="ghost" onclick="chatNo('${esc(k.id)}')" style="flex:1">No</button></div>`
+        : `<div class="sub" style="margin-top:6px">${k.status === "waiting" ? (chatWait ? "⏳ Working…" : "Waiting") : esc(CARD_STATE[k.status] || k.status)}</div>`}</div>`;
+    return `<div class="msg ${m.role === "you" ? "you" : "bot"}" dir="auto">${fmtMsg(m.text)}${card}<div class="t">${Number.isFinite(m.ts) ? esc(asOf(m.ts)) : ""}</div></div>`;
+  }).join("");
+  const mine = chatSent && !ms.some((m) => m.role === "you" && m.text === chatSent && m.ts * 1000 > (chatWait?.since ?? 0) - 120000) ? `<div class="msg you" dir="auto">${fmtMsg(chatSent)}<div class="t">sending…</div></div>` : "";
+  const wait = chatWait ? `<div class="msg bot"><span class="spin">◌</span> ${chatWait.kind === "app" ? "Changing and testing the app… usually 3–6 minutes." : chatWait.kind === "cancel" ? "OK…" : "Claude is thinking… usually 1–2 minutes."} You can leave the app: a notification comes when it's done.</div>` : "";
+  return rows + mine + wait || "";
+}
+function drawChat() { const el = $("#chatlog"); if (el && tab === "chat") el.innerHTML = chatLog(); else if (tab === "chat") render(); }
+function chatView() {
+  const empty = !chatMsgs().length && !chatSent;
+  return `${!cfg.token ? `<div class="card">The chat needs your GitHub token, the same one the Auto switch uses. <button class="ghost" onclick="go('settings')" style="margin-top:8px;width:100%">Add it in Settings</button></div>` : ""}
+  ${empty ? `<div class="card"><b>Ask about your wallet, agents and trades, or suggest a stock or a strategy.</b>
+    <div class="sub" style="margin-top:6px">Claude answers from your system's real data. Any change (settings, a stock, an idea, the app itself) is shown as a card first, and happens only if you tap Yes.</div>
+    <div style="margin-top:6px">${["Why were there no trades today?", "Which agent is the most accurate so far?", "How did my trades do this week?", "Watch NVDA tomorrow"].map((q) => `<button class="chip" onclick="chatAsk('${esc(q)}')">${esc(q)}</button>`).join("")}</div></div>` : ""}
+  <div id="chatlog">${chatLog()}</div>
+  <div style="margin-top:10px"><textarea id="chatInput" dir="auto" placeholder="Message Claude…" oninput="chatType(this.value)" ${chatWait ? "disabled" : ""}>${esc(chatDraft)}</textarea>
+    <button onclick="chatSend()" style="width:100%;margin-top:8px" ${chatWait || !cfg.token ? "disabled" : ""}>${chatWait ? "Waiting for the answer…" : "Send"}</button>
+    <div class="sub" style="margin-top:6px">Paper trading only, a stop on every order, the 20% cap and the risk limits can't be changed from the chat.</div></div>`;
 }
 
 // ---------- actions ----------
-window.go = (t) => { tab = t; render(); window.scrollTo(0, 0); };
+window.go = (t) => { tab = t; render(); window.scrollTo(0, t === "chat" ? document.body.scrollHeight : 0); };
 window.runNow = runNow;
 window.openBot = () => { location.href = `https://t.me/${encodeURIComponent(cfg.bot)}`; };
 window.saveSettings = () => {
@@ -699,8 +787,8 @@ window.forget = () => { cfg.token = ""; saveCfg(); refresh(); };
 window.refresh = refresh;
 
 function render() {
-  const title = { home: "Wallet", trades: "Trades", agents: "Agents", runs: "Runs", settings: "Settings" }[tab];
-  const body = tab === "settings" ? settingsView()
+  const title = { home: "Wallet", trades: "Trades", agents: "Agents", chat: "Chat", runs: "Runs", settings: "Settings" }[tab];
+  const body = tab === "settings" ? settingsView() : tab === "chat" && data ? chatView()
     : error ? `<div class="card err">${esc(error)}</div>${tab === "runs" ? "" : ""}`
     : !data ? `<div class="card empty">${loading ? '<span class="spin">◌</span> Loading…' : "Pull data with ⟳"}</div>`
     : tab === "home" ? homeView() : tab === "trades" ? tradesView() : tab === "agents" ? agentsView() : runsView();
@@ -708,11 +796,12 @@ function render() {
   <header><div><h1>${title} ${data ? `<span class="pill ${effective().auto ? "on" : ""}">${effective().auto ? "🟢 AUTO ON" : "⚪ AUTO OFF"}</span>` : ""}</h1><div class="sub">${data ? `Updated ${ago(data.at)} · simulated money` : "Paper trading · simulated money"}</div></div>
     ${tab !== "settings" ? `<button class="icon-btn" onclick="refresh()" aria-label="Refresh">${loading ? '<span class="spin">⟳</span>' : "⟳"}</button>` : ""}</header>
   <main>${toast ? `<div class="card">${esc(toast)}</div>` : ""}${body}</main>
-  <nav>${[["home", "◉", "Wallet"], ["trades", "≡", "Trades"], ["agents", "✦", "Agents"], ["runs", "▶", "Runs"], ["settings", "⚙", "Settings"]]
+  <nav>${[["home", "◉", "Wallet"], ["trades", "≡", "Trades"], ["agents", "✦", "Agents"], ["chat", "💬", "Chat"], ["runs", "▶", "Runs"], ["settings", "⚙", "Settings"]]
     .map(([k, i, l]) => `<button class="${tab === k ? "on" : ""}" onclick="go('${k}')"><span>${i}</span>${l}</button>`).join("")}</nav>`;
 }
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !loading) refresh(); });
+if (location.hash === "#chat") tab = "chat"; // opened from a chat notification
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 render();
 refresh();
