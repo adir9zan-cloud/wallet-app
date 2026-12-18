@@ -119,7 +119,7 @@ async function file(name) {
   return r.text();
 }
 const json = (t) => { try { return t ? JSON.parse(t) : null; } catch (e) { return null; } };
-const OPTS = { risk: [0.25, 0.5, 0.75, 1], loss: [1, 2, 3], trades: [3, 5, 8, 10] };
+const OPTS = { risk: [0.25, 0.5, 0.75, 1, 1.5], loss: [1, 2, 3, 5], trades: [3, 5, 8, 10] };
 const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 let pendingSet = null, pendingUntil = 0; // a change sent to GitHub that is not in settings.json yet
 const num = (rules, key) => { const m = (rules || "").match(new RegExp(key + ":\\s*([\\d_.]+)")); return m ? Number(m[1].replace(/_/g, "")) : null; };
@@ -140,8 +140,8 @@ async function refresh() {
     const R = { start: num(rules, "startingCash") || 10000, universe: str(rules, "universe"), riskPct: num(rules, "riskPct"), maxOpen: num(rules, "maxOpen"),
       maxTradesPerDay: num(rules, "maxTradesPerDay"), dailyLossPct: num(rules, "dailyLossPct"), minConfidence: num(rules, "minConfidence"), minAgree: num(rules, "minAgree"), minRR: num(rules, "minRR") };
     const st = json(settingsTxt) || {};
-    const settings = { auto: st.auto === true, risk: OPTS.risk.includes(Number(st.risk)) ? Number(st.risk) : 0.5, loss: OPTS.loss.includes(Number(st.loss)) ? Number(st.loss) : 2, trades: OPTS.trades.includes(Number(st.trades)) ? Number(st.trades) : 5, updated: st.updated || null, vetoException: st.vetoException !== false };
-    data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), journal: json(journalTxt), chat: json(chatTxt), runs,
+    const settings = { auto: st.auto === true, risk: OPTS.risk.includes(Number(st.risk)) ? Number(st.risk) : 0.5, loss: OPTS.loss.includes(Number(st.loss)) ? Number(st.loss) : 2, trades: OPTS.trades.includes(Number(st.trades)) ? Number(st.trades) : 5, updated: st.updated || null, vetoException: st.vetoException !== false, shorts: st.shorts !== false };
+    data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), hasShorts: /\n\s+shorts:\s*\n/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), journal: json(journalTxt), chat: json(chatTxt), runs,
       runsNote: runsRes && !runsRes.ok ? "GitHub limits how often run status can be checked without a token. Try again in a few minutes." : "", at: new Date().toISOString() };
   } catch (e) {
     const msg = e.message || String(e);
@@ -195,6 +195,9 @@ function pollSettings() {
 }
 window.setAuto = () => sendSettings({ auto: effective().auto ? "off" : "on" });
 window.setRisk = (k, v) => sendSettings({ [k]: v });
+// the switch needs the "shorts" input in daily.yml; until it is there, the chat can change it ("turn shorts off")
+window.setShorts = () => data?.hasShorts ? sendSettings({ shorts: effective().shorts === false ? "on" : "off" })
+  : alert("This switch needs the updated daily.yml (with the shorts input). Until then, ask in the 💬 Chat: \"turn short trades off\".");
 
 function controlsCard() {
   const s = effective(), saving = !!pendingSet, locked = !cfg.token;
@@ -208,11 +211,14 @@ function controlsCard() {
     ${group("risk", "Risk per trade", OPTS.risk, (v) => v + "%")}
     ${group("loss", "Daily loss limit", OPTS.loss, (v) => v + "%")}
     ${group("trades", "Max new trades per day", OPTS.trades, (v) => String(v))}
+    <div class="row" style="border:0;padding:14px 0 0"><div><div class="sym">🔻 Short trades</div>
+      <div class="sub">${s.shorts === false ? "Off: no new shorts." : `On: S&amp;P 500 stocks (and SPY/QQQ) only, max 3 open, ${s.auto ? "placed automatically like longs" : "Approve/Reject in Telegram like longs"}.`}</div></div>
+      <button class="switch ${s.shorts === false ? "" : "on"}" onclick="setShorts()" aria-label="Short trades"><span></span></button></div>
     <div class="sub" style="margin-top:12px">⚡ Veto exception: <b>${data?.settings?.vetoException === false ? "off" : "on"}</b> (on weak-market days, stocks beating SPY by 3%+ may still go to the agents). Change it from the 💬 Chat.</div>
     ${s.loss < 2 * s.risk ? `<div class="card err" style="margin:12px 0 0">⚠️ The daily loss limit is less than 2× the risk per trade: one losing trade would stop trading for the day.</div>` : ""}
     <div class="sub" style="margin-top:12px">${saving ? '<span class="spin">◌</span> Saving…' : locked ? "🔒 Needs your GitHub token (tap any button to add it)." : "Changes apply from the next scan."}
     ${st ? ` · AI calls today: <b>${st.aiCalls || 0}</b>${st.halted ? ' · <span class="neg">daily limit hit</span>' : ""}` : ""}</div>
-    <div class="sub" style="margin-top:6px">Fixed: paper money only · every order has a stop · no position above 20% of the account · send /auto_off to the bot to stop at once.</div>
+    <div class="sub" style="margin-top:6px">Fixed: paper money only · every order has a stop · no position above 30% of the account · send /auto_off to the bot to stop at once.</div>
   </div>`;
 }
 
@@ -220,24 +226,25 @@ function controlsCard() {
 // v = { agents: {name: {action, vote, confidence, why, evidence} | {failed}}, support, needed, bear, judge }
 // (saved with proposals, positions and trades; journal decisions are converted with votesFromDetail)
 const votesFromDetail = (d) => !d?.answers ? null : { agents: Object.fromEntries(Object.entries(d.answers).map(([a, x]) => [a, x.failed ? { failed: true }
-  : { action: x.action, vote: x.vote ?? (x.action === "LONG" && x.confidence >= 6), confidence: x.confidence, why: x.why, evidence: x.evidence || [] }])),
+  : { action: x.action, vote: x.vote ?? ((x.action === "LONG" || x.action === "SHORT") && x.confidence >= 6), confidence: x.confidence, why: x.why, evidence: x.evidence || [] }])),
   support: d.support, needed: d.rules?.minAgree, bear: d.bear, judge: d.judge ? { action: d.judge.action, confidence: d.judge.confidence, reason: d.judge.reason } : null };
 const voteCount = (v) => { const e = Object.values(v?.agents || {}); return { yes: e.filter((x) => x.vote).length, all: e.length }; };
 const openVotes = new Set();
 window.toggleVotes = (k) => { openVotes.has(k) ? openVotes.delete(k) : openVotes.add(k); render(); };
-function votesBox(v, key) {
+// side: "short" for a short trade (the box then says SHORT), anything else is LONG
+function votesBox(v, key, side) {
   if (!v?.agents) return "";
-  const { yes, all } = voteCount(v), open = openVotes.has(key);
-  const btn = `<button class="ghost" style="width:100%;margin-top:8px;padding:8px" onclick="toggleVotes('${esc(key)}')">${open ? "Hide the votes" : `Show the votes · ${yes} of ${all} agents agreed`}</button>`;
+  const { yes, all } = voteCount(v), open = openVotes.has(key), word = side === "short" ? "SHORT" : "LONG";
+  const btn = `<button class="ghost" style="width:100%;margin-top:8px;padding:8px" onclick="toggleVotes('${esc(key)}')">${open ? "Hide the votes" : `Show the votes · ${word} · ${yes} of ${all} agents agreed`}</button>`;
   if (!open) return btn;
   const rows = Object.entries(v.agents).sort((a, b) => (b[1].vote ? 1 : 0) - (a[1].vote ? 1 : 0)).map(([a, x]) => `
     <div class="row" style="align-items:flex-start;padding:8px 0"><div style="flex:1">
-      <div>${x.failed ? "⚪" : x.vote ? "✅" : "❌"} <b>${esc(a)}</b> <span class="sub">${x.failed ? "no answer" : `${x.vote ? "for" : "against"}${x.action && !x.vote && x.action === "LONG" ? " (LONG, confidence too low)" : ""} · confidence ${x.confidence ?? "-"}/10`}</span></div>
+      <div>${x.failed ? "⚪" : x.vote ? "✅" : "❌"} <b>${esc(a)}</b> <span class="sub">${x.failed ? "no answer" : `${x.vote ? "for" : "against"}${x.action && !x.vote && x.action === word ? ` (${word}, confidence too low)` : ""} · confidence ${x.confidence ?? "-"}/10`}</span></div>
       ${x.why ? `<div class="reason" dir="auto" style="color:var(--text)">${esc(x.why)}</div>` : ""}
       ${x.evidence?.length ? `<div class="reason" dir="auto">${x.evidence.map(esc).join(" · ")}</div>` : ""}
       ${!x.failed && !x.why && !x.evidence?.length ? `<div class="reason">No reason given (saved before agents wrote one).</div>` : ""}</div></div>`).join("");
   return `${btn}<div style="margin-top:6px;padding:4px 12px;border:1px solid var(--line);border-radius:12px">
-    <div class="sub" style="padding-top:8px">${yes} of ${all} for${v.support != null && v.needed != null ? ` · weighted ${v.support}, needs ${v.needed}` : ""}</div>${rows}
+    <div class="sub" style="padding-top:8px">${word} · ${yes} of ${all} for${v.support != null && v.needed != null ? ` · weighted ${v.support}, needs ${v.needed}` : ""}</div>${rows}
     ${v.bear ? `<div class="row" style="align-items:flex-start;padding:8px 0"><div><div>🐻 <b>bear</b> <span class="sub">the case against</span></div><div class="reason" dir="auto">${esc(v.bear)}</div></div></div>` : ""}
     ${v.judge ? `<div class="row" style="align-items:flex-start;padding:8px 0"><div><div>⚖️ <b>judge</b> <span class="sub">${esc(v.judge.action || "-")} · confidence ${v.judge.confidence ?? "-"}/10</span></div>${v.judge.reason ? `<div class="reason" dir="auto" style="color:var(--text)">${esc(v.judge.reason)}</div>` : ""}</div></div>`
       : `<div class="sub" style="padding:8px 0">Not enough agents agreed, so the bear and the judge were not asked.</div>`}
@@ -250,21 +257,26 @@ function proposalsCard() {
   const ps = Object.entries(data?.wallet?.proposals || {});
   if (!ps.length) return "";
   return `<h2>Waiting for your approval</h2><div class="card">${ps.map(([sym, p]) => `
-    <div class="row"><div><div class="sym">${esc(sym)}${p.hot ? " 🔥" : ""}${p.global || p.wide ? " 🌐" : ""}${p.against ? " ⚡" : ""} <span class="sub">${expiresIn(p.created)}</span></div><div class="sub">${p.qty} shares · entry ${money(p.entry)} · stop ${money(p.stop)} · target ${money(p.target)}</div>
-      ${p.against ? `<div class="sub amber">⚡ Against the market: the market is weak today, this stock beats SPY${Number.isFinite(p.vsSpy) ? ` by ${p.vsSpy}%` : ""}.</div>` : ""}<div class="reason" dir="auto">${esc(p.reason || "")}</div>${votesBox(p.votes, "p-" + (p.id || sym))}</div></div>`).join("")}
+    <div class="row"><div><div class="sym">${shortBadge(p)}${esc(sym)}${p.hot ? " 🔥" : ""}${p.global || p.wide ? " 🌐" : ""}${p.against ? " ⚡" : ""} <span class="sub">${expiresIn(p.created)}</span></div><div class="sub">${isShort(p) ? "sell short " : ""}${p.qty} shares · entry ${money(p.entry)} · stop ${money(p.stop)}${isShort(p) ? " (above)" : ""} · target ${money(p.target)}</div>
+      ${p.against ? `<div class="sub amber">⚡ Against the market: ${isShort(p) ? "the market is strong today, this stock lags SPY" : "the market is weak today, this stock beats SPY"}${Number.isFinite(p.vsSpy) ? ` by ${p.vsSpy}%` : ""}.</div>` : ""}<div class="reason" dir="auto">${esc(p.reason || "")}</div>${votesBox(p.votes, "p-" + (p.id || sym), p.side)}</div></div>`).join("")}
     <button class="ghost" style="width:100%;margin-top:8px" onclick="openBot()">Approve / Reject in Telegram</button></div>`;
 }
 
 // ---------- numbers from the wallet ----------
 // Each scan saves the current price of every open position (last, lastTs); before the first scan it is the buy price.
 const pxOf = (p) => Number.isFinite(p.last) ? p.last : p.entry;
-const openPnl = (p) => { const risk = p.entry - (p.initStop ?? p.stop); return { usd: (pxOf(p) - p.entry) * p.qty - (p.buyFee || 0), r: risk > 0 ? (pxOf(p) - p.entry) / risk : null }; };
+// short trades (side "short"): the gain is entry − price; the position is worth qty × (2 × entry − price) (collateral + gain)
+const isShort = (x) => String(x?.side ?? "").toLowerCase() === "short";
+const sideK = (x) => (isShort(x) ? -1 : 1);
+const shortBadge = (x) => (isShort(x) ? `<span class="badge sell">🔻 SHORT</span> ` : "");
+const posValue = (p) => (isShort(p) ? p.qty * (2 * p.entry - pxOf(p)) : p.qty * pxOf(p));
+const openPnl = (p) => { const k = sideK(p), risk = k * (p.entry - (p.initStop ?? p.stop)); return { usd: k * (pxOf(p) - p.entry) * p.qty - (p.buyFee || 0), r: risk > 0 ? (k * (pxOf(p) - p.entry)) / risk : null }; };
 const fmtR = (r) => r == null ? "" : `${r >= 0 ? "+" : ""}${r.toFixed(2)}R`;
 const asOf = (ts) => { if (!Number.isFinite(ts)) return ""; const d = new Date(ts * 1000), t = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString("en-GB", { day: "2-digit", month: "short" })} ${t}`; };
 function summary(w, start) {
   const positions = Object.entries(w.positions || {});
-  const invested = positions.reduce((s, [, p]) => s + p.qty * pxOf(p), 0);
+  const invested = positions.reduce((s, [, p]) => s + posValue(p), 0); // a short counts as its collateral plus its open gain
   const equity = (w.cash ?? start) + invested;
   const marks = positions.map(([, p]) => p.lastTs).filter(Number.isFinite);
   const sells = (w.log || []).filter((x) => x.type === "sell");
@@ -372,12 +384,12 @@ function homeView() {
   ${last ? `<div class="card"><div class="row"><div><div class="label">Last cloud run</div><div>${runIcon(last)} ${runLabel(last)} · ${ago(last.created_at)}</div></div><button class="ghost" onclick="go('runs')">All runs</button></div></div>` : ""}
   <h2>Open positions</h2>
   <div class="card">${s.positions.length ? s.positions.map(([sym, p]) => { const o = openPnl(p); return `
-    <div class="row" style="align-items:flex-start"><div><div class="sym">${esc(sym)}${p.against ? " ⚡" : ""}</div><div class="sub">${p.qty} @ ${money(p.entry)}</div>
+    <div class="row" style="align-items:flex-start"><div><div class="sym">${shortBadge(p)}${esc(sym)}${p.against ? " ⚡" : ""}</div><div class="sub">${isShort(p) ? "short " : ""}${p.qty} @ ${money(p.entry)}</div>
       <div class="sub">now ${money(pxOf(p))}${Number.isFinite(p.lastTs) ? ` · as of ${asOf(p.lastTs)} scan` : " · no scan price yet"}</div></div>
-    <div style="text-align:right"><div class="${cls(o.usd)}" style="font-weight:700">${signed(o.usd)}${o.r != null ? ` · ${fmtR(o.r)}` : ""}</div><div class="sub">${money(p.qty * pxOf(p))}</div>
-      <div class="sub">stop ${money(p.stop)}${p.stop >= p.entry ? " (breakeven)" : ""}${p.target ? ` · target ${money(p.target)}` : ""}</div></div></div>${votesBox(p.votes, "o-" + sym + "-" + (p.openTs || ""))}`; }).join("") : `<div class="empty">No open positions</div>`}</div>
+    <div style="text-align:right"><div class="${cls(o.usd)}" style="font-weight:700">${signed(o.usd)}${o.r != null ? ` · ${fmtR(o.r)}` : ""}</div><div class="sub">${money(posValue(p))}</div>
+      <div class="sub">stop ${money(p.stop)}${sideK(p) * (p.stop - p.entry) >= 0 ? " (breakeven)" : ""}${p.target ? ` · target ${money(p.target)}` : ""}</div></div></div>${votesBox(p.votes, "o-" + sym + "-" + (p.openTs || ""), p.side)}`; }).join("") : `<div class="empty">No open positions</div>`}</div>
   ${s.pending.length ? `<h2>Waiting orders</h2><div class="card">${s.pending.map(([sym, p]) => `
-    <div class="row"><div><div class="sym">${esc(sym)}</div><div class="reason" dir="auto">${esc(p.reason || "")}</div></div>
+    <div class="row"><div><div class="sym">${shortBadge(p)}${esc(sym)}</div><div class="reason" dir="auto">${esc(p.reason || "")}</div></div>
     <div style="text-align:right" class="sub">entry ${money(p.entry)}<br>stop ${money(p.stop)}<br>target ${money(p.target)}</div></div>`).join("")}</div>` : ""}
   ${data.watch?.symbols?.length ? `<h2>Today's picks (${esc(data.watch.date)})</h2>${data.watch.source ? `<div class="sub" style="margin:-2px 4px 6px">${esc(data.watch.source)}</div>` : ""}<div class="card">${data.watch.symbols.map((x) => `<div class="row"><div><div class="sym">${esc(x)}</div><div class="reason" dir="auto">${esc(data.watch.reasons?.[x] || "")}</div></div></div>`).join("")}</div>` : ""}
   ${actionsCard()}`;
@@ -392,8 +404,8 @@ function actionsCard() {
 }
 
 // ---------- trades: one row per trade, stats by group ----------
-const SRC = { morning: "Morning S&P", hot: "🔥 Hot movers", global: "🌐 Market-wide", against: "⚡ Against the market" };
-const inGroup = (t, g) => g === "all" || (g === "against" ? t.against : t.src === g);
+const SRC = { morning: "Morning S&P", hot: "🔥 Hot movers", global: "🌐 Market-wide", against: "⚡ Against the market", long: "Longs", short: "🔻 Shorts" };
+const inGroup = (t, g) => g === "all" || (g === "against" ? t.against : g === "long" || g === "short" ? (t.side || "long") === g : t.src === g);
 const srcMark = (src, wide) => src === "global" ? " 🌐" : src === "hot" ? (wide ? " 🔥🌐" : " 🔥") : "";
 const EXIT = { stop: "stop", target: "target", breakeven: "breakeven", close: "close" };
 const held = (min) => !Number.isFinite(min) ? "" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
@@ -404,17 +416,17 @@ function tradeRows(w) {
     if (x.type === "buy") (open[x.symbol] ||= []).push(x);
     else if (x.type === "sell") {
       const b = (open[x.symbol] || []).shift();
-      const entry = x.entry ?? b?.price, initStop = x.initStop ?? b?.stop, risk = entry - initStop;
-      const r = Number.isFinite(x.r) ? x.r : risk > 0 ? (x.price - entry) / risk : null;
+      const k = sideK(x), entry = x.entry ?? b?.price, initStop = x.initStop ?? b?.stop, risk = k * (entry - initStop);
+      const r = Number.isFinite(x.r) ? x.r : risk > 0 ? (k * (x.price - entry)) / risk : null;
       const mins = Number.isFinite(x.heldMin) ? x.heldMin : Number.isFinite(x.ts) && Number.isFinite(b?.ts) ? Math.round((x.ts - b.ts) / 60) : null;
-      rows.push({ wide: !!(x.wide ?? b?.wide), against: !!(x.against ?? b?.against), symbol: x.symbol, date: x.date, entry, exit: x.price, qty: x.qty, pnl: x.pnl, r, mins, why: x.exit || (x.why === "stop" && Number.isFinite(entry) && Number.isFinite(x.price) && b?.stop >= entry ? "breakeven" : x.why), src: x.src || b?.src || "morning", buy: b, sell: x });
+      rows.push({ side: isShort(x) ? "short" : "long", wide: !!(x.wide ?? b?.wide), against: !!(x.against ?? b?.against), symbol: x.symbol, date: x.date, entry, exit: x.price, qty: x.qty, pnl: x.pnl, r, mins, why: x.exit || (x.why === "stop" && Number.isFinite(entry) && Number.isFinite(x.price) && k * (b?.stop - entry) >= 0 ? "breakeven" : x.why), src: x.src || b?.src || "morning", buy: b, sell: x });
     }
   }
   for (const [sym, bs] of Object.entries(open)) for (const b of bs) {
     const p = w.positions?.[sym];
     if (!p) continue;
     const o = openPnl(p);
-    rows.push({ wide: !!p.wide, against: !!p.against, symbol: sym, date: b.date, entry: p.entry, exit: null, now: pxOf(p), qty: p.qty, pnl: o.usd, r: o.r, open: true, mins: Number.isFinite(p.lastTs) && Number.isFinite(p.openTs) ? Math.round((p.lastTs - p.openTs) / 60) : null, src: p.src || b.src || "morning", buy: b, lastTs: p.lastTs });
+    rows.push({ side: isShort(p) ? "short" : "long", wide: !!p.wide, against: !!p.against, symbol: sym, date: b.date, entry: p.entry, exit: null, now: pxOf(p), qty: p.qty, pnl: o.usd, r: o.r, open: true, mins: Number.isFinite(p.lastTs) && Number.isFinite(p.openTs) ? Math.round((p.lastTs - p.openTs) / 60) : null, src: p.src || b.src || "morning", buy: b, lastTs: p.lastTs });
   }
   return rows;
 }
@@ -457,11 +469,14 @@ function perfCard() {
     <div class="row"><div class="sub">Max drawdown</div><div class="${P.dd < 0 ? "neg" : ""}">${P.dd}%${P.ddTo ? ` <span class="sub">(${esc(P.ddTo)})</span>` : ""}</div></div>
     <div class="row"><div class="sub">Best / worst day</div><div><span class="pos">${sgn(P.best?.usd)}$</span> / <span class="${cls(P.worst?.usd)}">${sgn(P.worst?.usd)}$</span></div></div>
     <div class="row"><div class="sub">Days up / down</div><div>${P.up} / ${P.down}</div></div>
-    <div class="row"><div class="sub">Streak</div><div>${P.run > 0 ? `${P.run} wins in a row` : P.run < 0 ? `${-P.run} losses in a row` : "no trades yet"}</div></div></div>`;
+    <div class="row"><div class="sub">Streak</div><div>${P.run > 0 ? `${P.run} wins in a row` : P.run < 0 ? `${-P.run} losses in a row` : "no trades yet"}</div></div>
+    ${["long", "short"].map((k) => { const ts = (data?.wallet?.log || []).filter((x) => x.type === "sell" && (isShort(x) ? "short" : "long") === k); if (!ts.length) return "";
+      const net = ts.reduce((s, x) => s + (x.pnl || 0), 0), rr = ts.reduce((s, x) => s + (Number.isFinite(x.r) ? x.r : 0), 0), wins = ts.filter((x) => x.pnl > 0).length;
+      return `<div class="row"><div class="sub">${k === "short" ? "🔻 Shorts" : "Longs"}</div><div>${ts.length} trades · ${Math.round((wins / ts.length) * 100)}% win · <span class="${cls(rr)}">${sgn(Math.round(rr * 100) / 100)}R</span> <span class="sub ${cls(net)}">${sgn(Math.round(net * 100) / 100)}$</span></div></div>`; }).join("")}</div>`;
 }
 
 function statsCard(rows) {
-  const groups = [["all", "All"], ["morning", "Morning"], ["hot", "🔥 Hot"], ["global", "🌐 Wide"], ["against", "⚡ Vs mkt"]];
+  const groups = [["all", "All"], ["long", "Longs"], ["short", "🔻 Shorts"], ["morning", "Morning"], ["hot", "🔥 Hot"], ["global", "🌐 Wide"], ["against", "⚡ Vs mkt"]];
   const sel = rows.filter((t) => inGroup(t, statGroup));
   const st = tradeStats(sel, data.start), few = st.n < 10;
   const v = (x, f) => x == null || !Number.isFinite(x) && x !== Infinity ? "-" : f(x);
@@ -506,23 +521,23 @@ function nearCard(w) {
 }
 // ---------- decisions: every stock the agents looked at (journal.json), with who said yes or no ----------
 const ACT = { TRADE: ["bought", "buy"], PROPOSED: ["proposed", "buy"], BLOCKED: ["blocked by a rule", "sell"], PASS: ["passed", ""],
-  MARKET_VETO: ["stopped: market against", "sell"], BELOW_TREND: ["below trend", ""] };
+  MARKET_VETO: ["stopped: market view", "sell"], BELOW_TREND: ["no clear trend", ""], NO_TREND: ["no clear trend", ""] };
 const after = (f) => !f ? "" : f.retClose != null ? `price by the close ${f.retClose >= 0 ? "+" : ""}${f.retClose}%` : f.ret60 != null ? `price 1 hour later ${f.ret60 >= 0 ? "+" : ""}${f.ret60}%` : "";
 let showAllDecisions = false;
 window.toggleDecisions = () => { showAllDecisions = !showAllDecisions; render(); };
 function decisionsCard() {
-  const es = (data?.journal?.entries || []).filter((e) => e.detail?.answers || e.action === "MARKET_VETO" || e.action === "BELOW_TREND");
+  const es = (data?.journal?.entries || []).filter((e) => e.detail?.answers || e.action === "MARKET_VETO" || e.action === "BELOW_TREND" || e.action === "NO_TREND");
   if (!es.length) return `<h2>🗳️ Agent decisions</h2><div class="card"><div class="empty">Every stock the agents look at appears here, with each agent's vote and reason.</div></div>`;
   const day = es.at(-1).date, list = es.filter((e) => e.date === day).reverse(), shown = showAllDecisions ? list : list.slice(0, 8);
   return `<h2>🗳️ Agent decisions · ${day === nyToday() ? "today" : esc(day)}</h2><div class="card">${shown.map((e) => {
     const v = votesFromDetail(e.detail), [label, b] = ACT[e.action] || [e.action, ""], t = Number.isFinite(e.ts) ? asOf(e.ts) : "";
     const gate = e.gate && !/ORDER|PASS$/.test(e.gate) ? e.gate.replace(/^\S+: (blocked, )?/, "") : "", fol = !e.traded ? after(e.follow) : "";
     return `<div class="row" style="align-items:flex-start"><div style="flex:1">
-      <div><span class="sym">${esc(e.symbol)}${e.global ? " 🌐" : e.hot ? (e.wide ? " 🔥🌐" : " 🔥") : ""}${e.against ? " ⚡" : ""}</span> <span class="badge ${b}">${esc(label)}</span> <span class="sub">${esc(t)}</span></div>
-      ${e.detail?.judge?.reason ? `<div class="reason" dir="auto">${esc(e.detail.judge.reason)}</div>` : ""}${gate ? `<div class="sub">${esc(gate)}</div>` : ""}${e.action === "BELOW_TREND" ? `<div class="sub">screen ${e.screen ?? "-"} · not sent to the agents</div>` : ""}
+      <div>${shortBadge(e)}<span class="sym">${esc(e.symbol)}${e.global ? " 🌐" : e.hot ? (e.wide ? " 🔥🌐" : " 🔥") : ""}${e.against ? " ⚡" : ""}</span> <span class="badge ${b}">${esc(label)}</span> <span class="sub">${esc(t)}</span></div>
+      ${e.detail?.judge?.reason ? `<div class="reason" dir="auto">${esc(e.detail.judge.reason)}</div>` : ""}${gate ? `<div class="sub">${esc(gate)}</div>` : ""}${e.action === "BELOW_TREND" || e.action === "NO_TREND" ? `<div class="sub">screen ${e.screen ?? "-"} · not sent to the agents</div>` : ""}
       ${fol ? `<div class="sub ${cls(e.follow.retClose ?? e.follow.ret60)}">${esc(fol)}</div>` : ""}
       ${e.shadow ? `<div class="sub">👥 if taken (simulated, ${esc(e.shadow.plan)} plan ${money(e.shadow.entry)} / stop ${money(e.shadow.stop)} / target ${money(e.shadow.target)}): ${e.shadow.result === "nofill" ? `<b>would not have filled</b> (the price had already run past the plan)` : `<b class="${cls(e.shadow.r)}">${e.shadow.result === "target" ? "hit target" : e.shadow.result === "stop" ? "hit stop" : "neither, closed"} ${fmtR(e.shadow.r)}</b>`}</div>` : ""}
-      ${votesBox(v, "d-" + e.id)}</div></div>`; }).join("")}
+      ${votesBox(v, "d-" + e.id, e.side)}</div></div>`; }).join("")}
     ${list.length > 8 ? `<button class="ghost" style="width:100%;margin-top:8px" onclick="toggleDecisions()">${showAllDecisions ? "Show fewer" : `Show all ${list.length}`}</button>` : ""}</div>`;
 }
 function tradesView() {
@@ -536,15 +551,15 @@ function tradesView() {
   <h2>Trades${statGroup === "all" ? "" : ` · ${esc(SRC[statGroup])}`}</h2>
   <div class="card">${shown.length ? shown.map((t) => `
     <div class="row" style="align-items:flex-start"><div style="flex:1">
-      <div><span class="sym">${esc(t.symbol)}${srcMark(t.src, t.wide)}${t.against ? " ⚡" : ""}</span> <span class="sub">${esc(t.date)}</span> ${t.open ? `<span class="badge buy">OPEN</span>` : `<span class="badge ${t.why === "target" ? "buy" : t.why === "stop" ? "sell" : ""}">${esc(EXIT[t.why] || t.why || "-")}</span>`}</div>
+      <div>${shortBadge(t)}<span class="sym">${esc(t.symbol)}${srcMark(t.src, t.wide)}${t.against ? " ⚡" : ""}</span> <span class="sub">${esc(t.date)}</span> ${t.open ? `<span class="badge buy">OPEN</span>` : `<span class="badge ${t.why === "target" ? "buy" : t.why === "stop" ? "sell" : ""}">${esc(EXIT[t.why] || t.why || "-")}</span>`}</div>
       <div class="sub">${t.qty} · ${money(t.entry)} → ${t.open ? `${money(t.now)} now` : money(t.exit)}${t.mins != null ? ` · ${held(t.mins)}` : ""}</div>
       ${t.buy?.reason ? `<div class="reason" dir="auto">${esc(t.buy.reason)}</div>` : ""}
-      ${votesBox(t.buy?.votes || (t.open ? data.wallet.positions?.[t.symbol]?.votes : null), "t-" + t.symbol + "-" + (t.buy?.ts || t.date))}
+      ${votesBox(t.buy?.votes || (t.open ? data.wallet.positions?.[t.symbol]?.votes : null), "t-" + t.symbol + "-" + (t.buy?.ts || t.date), t.side)}
     </div><div style="text-align:right"><div class="${cls(t.pnl)}" style="font-weight:700">${signed(t.pnl)}</div><div class="sub ${cls(t.r)}">${fmtR(t.r)}</div>${t.open && Number.isFinite(t.lastTs) ? `<div class="sub">as of ${asOf(t.lastTs)}</div>` : ""}</div></div>`).join("") : `<div class="empty">No trades in this group yet.</div>`}</div>
   <button class="ghost" style="width:100%" onclick="toggleLog()">${showLog ? "Hide details" : "Show details (every buy and sell)"}</button>
   ${showLog ? `<div class="card">${[...log].reverse().map((t) => `
     <div class="row" style="align-items:flex-start"><div style="flex:1">
-      <div><span class="badge ${t.type === "buy" ? "buy" : "sell"}">${t.type === "buy" ? "BUY" : "SELL"}</span> <span class="sym">${esc(t.symbol)}${srcMark(t.src, t.wide)}</span> <span class="sub">${esc(t.date)}${Number.isFinite(t.ts) ? ` ${asOf(t.ts)}` : ""}</span></div>
+      <div><span class="badge ${t.type === "buy" ? "buy" : "sell"}">${isShort(t) ? (t.type === "buy" ? "🔻 SHORT" : "COVER") : t.type === "buy" ? "BUY" : "SELL"}</span> <span class="sym">${esc(t.symbol)}${srcMark(t.src, t.wide)}</span> <span class="sub">${esc(t.date)}${Number.isFinite(t.ts) ? ` ${asOf(t.ts)}` : ""}</span></div>
       <div class="sub">${t.qty} @ ${money(t.price)}${t.why ? ` · ${esc(t.exit || t.why)}` : ""}${t.fee ? ` · fee ${money(t.fee)}` : ""}${t.type === "buy" && t.stop ? ` · stop ${money(t.stop)} · target ${money(t.target)}` : ""}</div>
       ${t.reason ? `<div class="reason" dir="auto">${esc(t.reason)}</div>` : ""}
     </div>${t.type === "sell" ? `<div class="${cls(t.pnl)}" style="font-weight:700">${signed(t.pnl)}</div>` : ""}</div>`).join("")}</div>` : ""}`;
@@ -613,7 +628,7 @@ function learningCard() {
     <div class="row"><div class="sub">Shadow trades graded</div><div>${L.shadows ?? 0} <span class="sub">(simulated)</span></div></div>
     ${L.exits?.n ? `<div class="reason">Exits tested on ${L.exits.n} real + simulated trades: as planned <b class="${cls(L.exits.plan)}">${fmtR(L.exits.plan)}</b> · stop to entry at +1R <b class="${cls(L.exits.be1R)}">${fmtR(L.exits.be1R)}</b>${L.exits.n < 30 ? ` <span class="sub">(changes only from 30)</span>` : ""}</div>` : ""}
     ${L.trial ? `<div class="reason amber">On trial since ${esc(L.trial.date)}: ${esc(showParam(L.trial.param, L.trial.to))}. Undone automatically if results get worse.</div>` : ""}
-    ${w.length ? `<div class="label" style="margin-top:10px">Agent vote weights${tag}${on ? "" : ` <span class="sub">(all count 1 now)</span>`}</div><div class="sub">${w.map(([a, v]) => `${esc(a)} ${v}`).join(" · ")}</div>` : ""}
+    ${w.length ? `<div class="label" style="margin-top:10px">Agent vote weights${tag}${on ? "" : ` <span class="sub">(all count 1 now)</span>`}</div><div class="sub">${w.map(([a, v]) => Number.isFinite(v) ? `${esc(a)} ${v}` : `${esc(a)} ${[v?.long != null ? v.long : null, v?.short != null ? `🔻${v.short}` : null].filter((x) => x != null).join(" / ")}`).join(" · ")}</div>` : ""}
   </div>
   ${(() => {
     const v = Object.entries(L.votes || {}).sort((a, b) => b[1].avgRet - a[1].avgRet);
@@ -634,7 +649,7 @@ function learningCard() {
   <div class="card"><div class="label">Changes the system made</div>
     ${hist.length ? hist.map((h) => h.type === "started" ? `<div class="reason"><b>${esc(h.date)}</b> 🧠 learning started <span class="sub">(${esc(h.why || "")})</span></div>` : `<div class="reason"><b>${esc(h.date)}</b> ${esc(h.type)}: ${esc(showParam(h.param, h.from))} → ${esc(showParam(h.param, h.to))}<br><span class="sub">${esc(h.why || "")}</span></div>`).join("") : `<div class="empty">No changes yet. At most one per week, announced in Telegram.</div>`}
     ${canUndo ? `<button class="ghost" style="width:100%;margin-top:8px" onclick="undoLearned()">↶ Undo the newest change</button>` : ""}
-    <div class="sub" style="margin-top:6px">Never changed by learning: your risk settings, the 20% cap, paper-only, stop-losses.</div></div>
+    <div class="sub" style="margin-top:6px">Never changed by learning: your risk settings, the 30% position cap, paper-only, stop-losses.</div></div>
   <a class="card" style="display:block;color:inherit;text-decoration:none" href="https://github.com/${esc(cfg.owner)}/${esc(cfg.repo)}/blob/${esc(cfg.branch)}/DATA.md" target="_blank" rel="noopener">
     <div class="row" style="border:0;padding:0"><div><div class="sym">📄 All data in one file</div><div class="sub">DATA.md, rewritten after every run: wallet, learning, every decision, today's reports.</div></div><div class="sub">›</div></div></a>`;
 }
@@ -649,7 +664,7 @@ function agentsView() {
   const last = t?.reviews?.at(-1);
   const rule = (k, v) => v == null ? "" : `<div class="row"><div class="sub">${k}</div><div>${esc(v)}</div></div>`;
   return `
-  <div class="card"><div class="sub">Each scan: code screens stocks first → market agent → 6 method agents vote → if ${R.minAgree ?? 2}+ say LONG, the bear argues against → the judge (Opus) decides → the code gate checks every rule before any order.</div></div>
+  <div class="card"><div class="sub">Each scan: code screens stocks first → market agent → the trend decides the side (above EMA20 and VWAP: long; below both: 🔻 short, S&amp;P 500 only) → 6 method agents vote → if ${R.minAgree ?? 2}+ say LONG (or SHORT), the bear argues against → the judge (Opus) decides → the code gate checks every rule before any order.</div></div>
   ${learningCard()}
   ${whatIfCard()}
   <h2>Method agents</h2>
@@ -811,7 +826,7 @@ function chatView() {
   <div id="chatlog">${chatLog()}</div>
   <div style="margin-top:10px"><textarea id="chatInput" dir="auto" placeholder="Message Claude…" oninput="chatType(this.value)" ${chatWait ? "disabled" : ""}>${esc(chatDraft)}</textarea>
     <button onclick="chatSend()" style="width:100%;margin-top:8px" ${chatWait || !cfg.token ? "disabled" : ""}>${chatWait ? "Waiting for the answer…" : "Send"}</button>
-    <div class="sub" style="margin-top:6px">Paper trading only, a stop on every order, the 20% cap and the risk limits can't be changed from the chat.</div></div>`;
+    <div class="sub" style="margin-top:6px">Paper trading only, a stop on every order, the 30% position cap and the risk limits can't be changed from the chat.</div></div>`;
 }
 
 // ---------- actions ----------
