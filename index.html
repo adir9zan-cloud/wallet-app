@@ -119,7 +119,8 @@ async function file(name) {
   return r.text();
 }
 const json = (t) => { try { return t ? JSON.parse(t) : null; } catch (e) { return null; } };
-const OPTS = { risk: [0.25, 0.5, 0.75, 1, 1.5], loss: [1, 2, 3, 5], trades: [3, 5, 8, 10] };
+const OPTS = { risk: [0.25, 0.5, 0.75, 1, 1.5, 10], loss: [1, 2, 3, 5, 50], trades: [3, 5, 8, 10, 0] }; // trades 0 = no limit (24 Dec)
+const tradesTxt = (n) => (Number(n) > 0 ? String(n) : "∞");
 const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 let pendingSet = null, pendingUntil = 0; // a change sent to GitHub that is not in settings.json yet
 const num = (rules, key) => { const m = (rules || "").match(new RegExp(key + ":\\s*([\\d_.]+)")); return m ? Number(m[1].replace(/_/g, "")) : null; };
@@ -210,7 +211,7 @@ function controlsCard() {
       <button class="switch ${s.auto ? "on" : ""}" onclick="setAuto()" aria-label="Auto-trade"><span></span></button></div>
     ${group("risk", "Risk per trade", OPTS.risk, (v) => v + "%")}
     ${group("loss", "Daily loss limit", OPTS.loss, (v) => v + "%")}
-    ${group("trades", "Max new trades per day", OPTS.trades, (v) => String(v))}
+    ${group("trades", "Max new trades per day", OPTS.trades, (v) => (v > 0 ? String(v) : "No limit"))}
     <div class="row" style="border:0;padding:14px 0 0"><div><div class="sym">🔻 Short trades</div>
       <div class="sub">${s.shorts === false ? "Off: no new shorts." : `On: S&amp;P 500 stocks (and SPY/QQQ) only, max 3 open, ${s.auto ? "placed automatically like longs" : "Approve/Reject in Telegram like longs"}.`}</div></div>
       <button class="switch ${s.shorts === false ? "" : "on"}" onclick="setShorts()" aria-label="Short trades"><span></span></button></div>
@@ -218,7 +219,8 @@ function controlsCard() {
     ${s.loss < 2 * s.risk ? `<div class="card err" style="margin:12px 0 0">⚠️ The daily loss limit is less than 2× the risk per trade: one losing trade would stop trading for the day.</div>` : ""}
     <div class="sub" style="margin-top:12px">${saving ? '<span class="spin">◌</span> Saving…' : locked ? "🔒 Needs your GitHub token (tap any button to add it)." : "Changes apply from the next scan."}
     ${st ? ` · AI calls today: <b>${st.aiCalls || 0}</b>${st.halted ? ' · <span class="neg">daily limit hit</span>' : ""}` : ""}</div>
-    <div class="sub" style="margin-top:6px">Fixed: paper money only · every order has a stop · no position above 30% of the account · send /auto_off to the bot to stop at once.</div>
+    <div class="sub" style="margin-top:6px">📐 Position size: after the judge approves, a sizing agent estimates the chance of winning and code sets 10-50% of the account (no trade without an edge; max 30% until 20 closed trades). The risk setting is a ceiling: a stop-out never loses more than it.</div>
+    <div class="sub" style="margin-top:6px">Fixed: paper money only · every order has a stop · no position above 50% of the account (30% for the first 20 trades) · send /auto_off to the bot to stop at once.</div>
   </div>`;
 }
 
@@ -301,7 +303,7 @@ function todayCard(w, eqNow) {
   const head = pct == null ? `<span class="sub">Starts with the first run of the day</span>`
     : `<span class="${cls(pct)}" style="font-weight:700">${pct >= 0 ? "+" : "−"}${Math.abs(pct).toFixed(2)}%</span> <span class="sub">${pct < 0 ? `of ${set.loss}% daily loss limit` : `${live ? "today" : "that day"} · limit −${set.loss}%`}</span>`;
   return `<div class="card">
-    <div class="row" style="border:0;padding:0"><div class="label">${live ? "Today" : `Last trading day · ${esc(st.date)}`}</div><div class="sub">Trades <b style="color:var(--text)">${buys}/${set.trades}</b>${waiting ? ` · ${waiting} waiting` : ""}</div></div>
+    <div class="row" style="border:0;padding:0"><div class="label">${live ? "Today" : `Last trading day · ${esc(st.date)}`}</div><div class="sub">Trades <b style="color:var(--text)">${buys}/${tradesTxt(set.trades)}</b>${waiting ? ` · ${waiting} waiting` : ""}</div></div>
     <div style="margin-top:6px;font-size:20px">${head}</div>
     <div style="height:8px;border-radius:4px;background:var(--line);margin:8px 0 6px;overflow:hidden"><div style="height:100%;width:${used.toFixed(1)}%;background:${color}"></div></div>
     <div class="sub">Realized <span class="${cls(realized)}">${signed(realized)}</span>${live ? ` · open <span class="${cls(open)}">${signed(open)}</span>` : ""}${live && st.mark?.ts ? ` · as of ${asOf(st.mark.ts)} scan` : ""}</div>
@@ -410,6 +412,16 @@ const srcMark = (src, wide) => src === "global" ? " 🌐" : src === "hot" ? (wid
 const EXIT = { stop: "stop", target: "target", breakeven: "breakeven", close: "close" };
 const held = (min) => !Number.isFinite(min) ? "" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
 // each sell is matched with the earliest open buy of the same symbol; a buy with no sell yet is an open trade
+// size, win chance, lowered bar and the 90-minute rule (logged only) of one trade
+function sizeInfo(t) {
+  const b = t.buy || {}, x = t.sell || {}, pr = x.prob || b.prob, pct = x.sizePct ?? b.sizePct, low = x.lowBar || b.lowBar, t9 = x.time90;
+  const parts = [];
+  if (Number.isFinite(pct)) parts.push(`📐 size ${pct}%`);
+  if (pr) parts.push(Number.isFinite(pr.p) ? `win chance ${Math.round(pr.p * 100)}%${Number.isFinite(pr.ev) ? ` · edge ${pr.ev}` : ""}` : "sizing agent failed: smallest size");
+  if (low) parts.push("⬇️ passed the lowered bar");
+  if (t9) parts.push(t9.at90 === "exit" ? `⏱️ 90-min rule would have closed at ${fmtR(t9.ruleR)}` : t9.at90 === "keep" ? `⏱️ 90-min rule: kept (halfway), ${fmtR(t9.ruleR)}` : `⏱️ ended before 90 min`);
+  return parts.length ? `<div class="sub">${parts.join(" · ")}</div>` : "";
+}
 function tradeRows(w) {
   const open = {}, rows = [];
   for (const x of w.log || []) {
@@ -553,6 +565,7 @@ function tradesView() {
     <div class="row" style="align-items:flex-start"><div style="flex:1">
       <div>${shortBadge(t)}<span class="sym">${esc(t.symbol)}${srcMark(t.src, t.wide)}${t.against ? " ⚡" : ""}</span> <span class="sub">${esc(t.date)}</span> ${t.open ? `<span class="badge buy">OPEN</span>` : `<span class="badge ${t.why === "target" ? "buy" : t.why === "stop" ? "sell" : ""}">${esc(EXIT[t.why] || t.why || "-")}</span>`}</div>
       <div class="sub">${t.qty} · ${money(t.entry)} → ${t.open ? `${money(t.now)} now` : money(t.exit)}${t.mins != null ? ` · ${held(t.mins)}` : ""}</div>
+      ${sizeInfo(t)}
       ${t.buy?.reason ? `<div class="reason" dir="auto">${esc(t.buy.reason)}</div>` : ""}
       ${votesBox(t.buy?.votes || (t.open ? data.wallet.positions?.[t.symbol]?.votes : null), "t-" + t.symbol + "-" + (t.buy?.ts || t.date), t.side)}
     </div><div style="text-align:right"><div class="${cls(t.pnl)}" style="font-weight:700">${signed(t.pnl)}</div><div class="sub ${cls(t.r)}">${fmtR(t.r)}</div>${t.open && Number.isFinite(t.lastTs) ? `<div class="sub">as of ${asOf(t.lastTs)}</div>` : ""}</div></div>`).join("") : `<div class="empty">No trades in this group yet.</div>`}</div>
@@ -651,7 +664,7 @@ function learningCard() {
   <div class="card"><div class="label">Changes the system made</div>
     ${hist.length ? hist.map((h) => h.type === "started" ? `<div class="reason"><b>${esc(h.date)}</b> 🧠 learning started <span class="sub">(${esc(h.why || "")})</span></div>` : `<div class="reason"><b>${esc(h.date)}</b> ${esc(h.type)}: ${esc(showParam(h.param, h.from))} → ${esc(showParam(h.param, h.to))}<br><span class="sub">${esc(h.why || "")}</span></div>`).join("") : `<div class="empty">No changes yet. At most one per week, announced in Telegram.</div>`}
     ${canUndo ? `<button class="ghost" style="width:100%;margin-top:8px" onclick="undoLearned()">↶ Undo the newest change</button>` : ""}
-    <div class="sub" style="margin-top:6px">Never changed by learning: your risk settings, the 30% position cap, paper-only, stop-losses.</div></div>
+    <div class="sub" style="margin-top:6px">Never changed by learning: your risk settings, the position-size limits (max 50%, 30% for the first 20 trades), paper-only, stop-losses.</div></div>
   <a class="card" style="display:block;color:inherit;text-decoration:none" href="https://github.com/${esc(cfg.owner)}/${esc(cfg.repo)}/blob/${esc(cfg.branch)}/DATA.md" target="_blank" rel="noopener">
     <div class="row" style="border:0;padding:0"><div><div class="sym">📄 All data in one file</div><div class="sub">DATA.md, rewritten after every run: wallet, learning, every decision, today's reports.</div></div><div class="sub">›</div></div></a>`;
 }
@@ -828,7 +841,7 @@ function chatView() {
   <div id="chatlog">${chatLog()}</div>
   <div style="margin-top:10px"><textarea id="chatInput" dir="auto" placeholder="Message Claude…" oninput="chatType(this.value)" ${chatWait ? "disabled" : ""}>${esc(chatDraft)}</textarea>
     <button onclick="chatSend()" style="width:100%;margin-top:8px" ${chatWait || !cfg.token ? "disabled" : ""}>${chatWait ? "Waiting for the answer…" : "Send"}</button>
-    <div class="sub" style="margin-top:6px">Paper trading only, a stop on every order, the 30% position cap and the risk limits can't be changed from the chat.</div></div>`;
+    <div class="sub" style="margin-top:6px">Paper trading only, a stop on every order, the position-size limits and the risk limits can't be changed from the chat.</div></div>`;
 }
 
 // ---------- actions ----------
