@@ -123,7 +123,9 @@ const OPTS = { risk: [0.25, 0.5, 0.75, 1, 1.5, 10], loss: [1, 2, 3, 5, 50], trad
 const tradesTxt = (n) => (Number(n) > 0 ? String(n) : "∞");
 const nyToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 let pendingSet = null, pendingUntil = 0; // a change sent to GitHub that is not in settings.json yet
-const num = (rules, key) => { const m = (rules || "").match(new RegExp(key + ":\\s*([\\d_.]+)")); return m ? Number(m[1].replace(/_/g, "")) : null; };
+// a top-level setting is at the start of its line ("maxOpen: 6"), so it wins over the same name inside a group
+// ("shorts: { maxOpen: 3 }", found 24 Dec: the app showed max open 3); otherwise the first match
+const num = (rules, key) => { const t = rules || "", m = t.match(new RegExp("(?:^|\\n)\\s*" + key + ":\\s*([\\d_.]+)")) || t.match(new RegExp("\\b" + key + ":\\s*([\\d_.]+)")); return m ? Number(m[1].replace(/_/g, "")) : null; };
 const str = (rules, key) => (rules || "").match(new RegExp(key + ':\\s*"([^"]+)"'))?.[1] || null;
 
 // while you type in the chat, a refresh redraws only the messages (a full redraw would close the keyboard)
@@ -139,7 +141,8 @@ async function refresh() {
     if (wallet == null && rules == null) throw new Error(`Can't read ${cfg.owner}/${cfg.repo}. If the repo is private, make it public or add a token in Settings.`);
     const runs = runsRes && runsRes.ok ? (await runsRes.json()).workflow_runs || [] : [];
     const R = { start: num(rules, "startingCash") || 10000, universe: str(rules, "universe"), riskPct: num(rules, "riskPct"), maxOpen: num(rules, "maxOpen"),
-      maxTradesPerDay: num(rules, "maxTradesPerDay"), dailyLossPct: num(rules, "dailyLossPct"), minConfidence: num(rules, "minConfidence"), minAgree: num(rules, "minAgree"), minRR: num(rules, "minRR") };
+      maxTradesPerDay: num(rules, "maxTradesPerDay"), dailyLossPct: num(rules, "dailyLossPct"), minConfidence: num(rules, "minConfidence"), minAgree: num(rules, "minAgree"), minRR: num(rules, "minRR"),
+      relief: /confidenceRelief:\s*true/.test(rules || "") ? 1 : 0, screenTop: num(rules, "screenTop"), pickSize: num(rules, "size") };
     const st = json(settingsTxt) || {};
     const settings = { auto: st.auto === true, risk: OPTS.risk.includes(Number(st.risk)) ? Number(st.risk) : 0.5, loss: OPTS.loss.includes(Number(st.loss)) ? Number(st.loss) : 2, trades: OPTS.trades.includes(Number(st.trades)) ? Number(st.trades) : 5, updated: st.updated || null, vetoException: st.vetoException !== false, shorts: st.shorts !== false };
     // money put in: startingCash minus any deposit in rules.mjs that the wallet has not received yet (so the
@@ -599,8 +602,11 @@ const METHOD_INFO = {
 };
 // ---------- Learning (learning.json, written by the cloud) ----------
 const BAND_NAME = { open: "09:30-11:00", "late-morning": "11:00-12:00", midday: "12:00-14:30", late: "after 14:30" };
-const showParam = (k, v) => k === "minConfBy" ? (Object.keys(v || {}).length ? Object.entries(v).map(([g, c]) => `judge ${c} on ${g} days`).join(", ") : "same bar every day") : k === "be1R" ? (v ? "stop to entry at +1R" : "exits as planned") : k === "avoidBands" ? (v?.length ? "skip " + v.map((b) => BAND_NAME[b] || b).join(", ") : "skip nothing")
-  : k === "trendMarginPct" ? `${v}% past the trend lines` : k === "minConfidence" ? `judge confidence ${v}` : k === "screenMin" ? `screen score ${v}` : `${k} ${v}`;
+// the learned bar is stored as 7 = the normal bar; with the lowered bar on, the judge really needs one less
+const relief = () => data?.R?.relief || 0;
+const needText = (raw) => `${raw - relief()}/10 (${raw + 1 - relief()} midday or against the market)${relief() ? " · lowered by 1" : ""}`;
+const showParam = (k, v) => k === "minConfBy" ? (Object.keys(v || {}).length ? Object.entries(v).map(([g, c]) => `judge ${c - relief()} on ${g} days`).join(", ") : "same bar every day") : k === "be1R" ? (v ? "stop to entry at +1R" : "exits as planned") : k === "avoidBands" ? (v?.length ? "skip " + v.map((b) => BAND_NAME[b] || b).join(", ") : "skip nothing")
+  : k === "trendMarginPct" ? `${v}% past the trend lines` : k === "minConfidence" ? `judge confidence ${v - relief()}` : k === "screenMin" ? `screen score ${v}` : `${k} ${v}`;
 async function undoLearned() {
   if (!cfg.token) { tab = "settings"; toast = "To undo, paste your GitHub token below and tap Save."; render(); return; }
   if (!confirm("Undo the newest learned change?")) return;
@@ -637,12 +643,12 @@ function learningCard() {
   <div class="card">
     <div class="row"><div class="sub">Real closed trades</div><div>${L.trades ?? 0}${on ? "" : ` <span class="sub">(learning from ${START})</span>`}</div></div>
     <div class="row"><div class="sub">Agent calls graded</div><div>${L.graded ?? 0}</div></div>
-    <div class="row"><div class="sub">Judge confidence needed</div><div>${p.minConfidence ?? 7}/10</div></div>
+    <div class="row"><div class="sub">Judge confidence needed</div><div>${needText(p.minConfidence ?? 7)}</div></div>
     <div class="row"><div class="sub">Screen score needed</div><div>${p.screenMin ?? 5}</div></div>
     <div class="row"><div class="sub">Past the trend lines by</div><div>${p.trendMarginPct ?? 0}%</div></div>
     <div class="row"><div class="sub">Skipped times</div><div>${p.avoidBands?.length ? p.avoidBands.map((b) => esc(BAND_NAME[b] || b)).join(", ") : "none"}</div></div>
     <div class="row"><div class="sub">Exit style</div><div>${p.be1R ? "stop to entry at +1R" : "as planned"}</div></div>
-    <div class="row"><div class="sub">By market type</div><div>${Object.keys(p.minConfBy || {}).length ? Object.entries(p.minConfBy).map(([g, c]) => `judge ${c} on ${esc(g)} days`).join(", ") : "same bar every day"}</div></div>
+    <div class="row"><div class="sub">By market type</div><div>${Object.keys(p.minConfBy || {}).length ? Object.entries(p.minConfBy).map(([g, c]) => `judge ${c - relief()} on ${esc(g)} days`).join(", ") : "same bar every day"}</div></div>
     <div class="row"><div class="sub">Shadow trades graded</div><div>${L.shadows ?? 0} <span class="sub">(simulated)</span></div></div>
     ${L.exits?.n ? `<div class="reason">Exits tested on ${L.exits.n} real + simulated trades: as planned <b class="${cls(L.exits.plan)}">${fmtR(L.exits.plan)}</b> · stop to entry at +1R <b class="${cls(L.exits.be1R)}">${fmtR(L.exits.be1R)}</b>${L.exits.n < 30 ? ` <span class="sub">(changes only from 30)</span>` : ""}</div>` : ""}
     ${L.trial ? `<div class="reason amber">On trial since ${esc(L.trial.date)}: ${esc(showParam(L.trial.param, L.trial.to))}. Undone automatically if results get worse.</div>` : ""}
@@ -700,13 +706,14 @@ function agentsView() {
     : `<div class="empty">First review after about two weeks of trades (Saturday weekly run).</div>`}</div>
   <h2>Your rules</h2>
   <div class="card">
-    ${rule("Stocks", R.universe === "sp500" ? "S&P 500 – morning pick of 10" : R.universe === "fixed" ? "Fixed list" : null)}
-    ${rule("Risk per trade", effective().risk + "% of the account (your setting)")}
+    ${rule("Stocks", R.universe === "sp500" ? `S&P 500: ${R.pickSize || 100} a day picked by code, the best ${R.screenTop || 3} per scan go to the agents` : R.universe === "fixed" ? "Fixed list" : null)}
+    ${rule("Position size", "set by the sizing agent: 10-50% of the account (30% until 20 closed trades, ⬇️ lowered-bar trades 10%)")}
+    ${rule("Risk per trade", effective().risk + "% of the account at most (your setting, a ceiling)")}
     ${rule("Max open positions", R.maxOpen)}
-    ${rule("Max trades per day", effective().trades + " (your setting)")}
+    ${rule("Max trades per day", (effective().trades > 0 ? effective().trades : "no limit") + " (your setting)")}
     ${rule("Daily loss limit", effective().loss + "% (your setting)")}
     ${rule("Screen score needed", data?.learning?.params?.screenMin != null ? data.learning.params.screenMin + (data.learning.startedAt ? " (learned)" : " (default, learning from 30 trades)") : null)}
-    ${rule("Judge confidence needed", data?.learning?.params?.minConfidence != null ? data.learning.params.minConfidence + "/10" + (data.learning.startedAt ? " (learned)" : " (default)") : R.minConfidence != null ? R.minConfidence + "/10" : null)}
+    ${rule("Judge confidence needed", data?.learning?.params?.minConfidence != null ? needText(data.learning.params.minConfidence) + (data.learning.startedAt ? " (learned)" : " (default)") : R.minConfidence != null ? needText(R.minConfidence) : null)}
     ${rule("Agents that must agree", R.minAgree)}
     ${rule("Min reward/risk", R.minRR)}
   </div>
