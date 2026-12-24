@@ -142,7 +142,10 @@ async function refresh() {
       maxTradesPerDay: num(rules, "maxTradesPerDay"), dailyLossPct: num(rules, "dailyLossPct"), minConfidence: num(rules, "minConfidence"), minAgree: num(rules, "minAgree"), minRR: num(rules, "minRR") };
     const st = json(settingsTxt) || {};
     const settings = { auto: st.auto === true, risk: OPTS.risk.includes(Number(st.risk)) ? Number(st.risk) : 0.5, loss: OPTS.loss.includes(Number(st.loss)) ? Number(st.loss) : 2, trades: OPTS.trades.includes(Number(st.trades)) ? Number(st.trades) : 5, updated: st.updated || null, vetoException: st.vetoException !== false, shorts: st.shorts !== false };
-    data = { wallet: json(wallet), rules, R, start: R.start, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), hasShorts: /\n\s+shorts:\s*\n/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), journal: json(journalTxt), chat: json(chatTxt), runs,
+    // money put in: startingCash minus any deposit in rules.mjs that the wallet has not received yet (so the
+    // deposit never shows as a loss before it arrives, nor as a profit after)
+    const wj = json(wallet), pendingDep = [...String(rules || "").matchAll(/id: "([^"]+)", amount: (\d+)/g)].filter((m) => !(wj?.deposits || []).some((d) => d.id === m[1])).reduce((a, m) => a + Number(m[2]), 0);
+    data = { wallet: wj, rules, R, start: R.start - pendingDep, settings, state: json(stateTxt), hasModes: /inputs:\s*\n\s*mode:/.test(wf || ""), hasShorts: /\n\s+shorts:\s*\n/.test(wf || ""), watch: json(watch), tuning: json(tuning), learning: json(learnTxt), journal: json(journalTxt), chat: json(chatTxt), runs,
       runsNote: runsRes && !runsRes.ok ? "GitHub limits how often run status can be checked without a token. Try again in a few minutes." : "", at: new Date().toISOString() };
   } catch (e) {
     const msg = e.message || String(e);
@@ -219,7 +222,7 @@ function controlsCard() {
     ${s.loss < 2 * s.risk ? `<div class="card err" style="margin:12px 0 0">⚠️ The daily loss limit is less than 2× the risk per trade: one losing trade would stop trading for the day.</div>` : ""}
     <div class="sub" style="margin-top:12px">${saving ? '<span class="spin">◌</span> Saving…' : locked ? "🔒 Needs your GitHub token (tap any button to add it)." : "Changes apply from the next scan."}
     ${st ? ` · AI calls today: <b>${st.aiCalls || 0}</b>${st.halted ? ' · <span class="neg">daily limit hit</span>' : ""}` : ""}</div>
-    <div class="sub" style="margin-top:6px">📐 Position size: after the judge approves, a sizing agent estimates the chance of winning and code sets 10-50% of the account (no trade without an edge; max 30% until 20 closed trades). The risk setting is a ceiling: a stop-out never loses more than it.</div>
+    <div class="sub" style="margin-top:6px">📐 Position size: after the judge approves, a sizing agent estimates the chances of target, stop, or neither by the close, and code sets 10-50% of the account (no trade without an edge; max 30% until 20 closed trades; ⬇️ lowered-bar trades max 10%). The risk setting is a ceiling: a stop-out never loses more than it.</div>
     <div class="sub" style="margin-top:6px">Fixed: paper money only · every order has a stop · no position above 50% of the account (30% for the first 20 trades) · send /auto_off to the bot to stop at once.</div>
   </div>`;
 }
@@ -417,7 +420,9 @@ function sizeInfo(t) {
   const b = t.buy || {}, x = t.sell || {}, pr = x.prob || b.prob, pct = x.sizePct ?? b.sizePct, low = x.lowBar || b.lowBar, t9 = x.time90;
   const parts = [];
   if (Number.isFinite(pct)) parts.push(`📐 size ${pct}%`);
-  if (pr) parts.push(Number.isFinite(pr.p) ? `win chance ${Math.round(pr.p * 100)}%${Number.isFinite(pr.ev) ? ` · edge ${pr.ev}` : ""}` : "sizing agent failed: smallest size");
+  const pc = (x) => `${Math.round(x * 100)}%`;
+  if (pr) parts.push(Number.isFinite(pr.t) ? `target ${pc(pr.t)} / stop ${pc(pr.s)} / neither ${pc(Math.max(0, 1 - pr.t - pr.s))}${Number.isFinite(pr.ev) ? ` · edge ${pr.ev}` : ""}`
+    : Number.isFinite(pr.p) ? `win chance ${pc(pr.p)}${Number.isFinite(pr.ev) ? ` · edge ${pr.ev}` : ""}` : "sizing agent failed: smallest size");
   if (low) parts.push("⬇️ passed the lowered bar");
   if (t9) parts.push(t9.at90 === "exit" ? `⏱️ 90-min rule would have closed at ${fmtR(t9.ruleR)}` : t9.at90 === "keep" ? `⏱️ 90-min rule: kept (halfway), ${fmtR(t9.ruleR)}` : `⏱️ ended before 90 min`);
   return parts.length ? `<div class="sub">${parts.join(" · ")}</div>` : "";
