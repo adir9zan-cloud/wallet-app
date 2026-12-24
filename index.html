@@ -582,7 +582,7 @@ const METHOD_INFO = {
 // ---------- Learning (learning.json, written by the cloud) ----------
 const BAND_NAME = { open: "09:30-11:00", "late-morning": "11:00-12:00", midday: "12:00-14:30", late: "after 14:30" };
 const showParam = (k, v) => k === "minConfBy" ? (Object.keys(v || {}).length ? Object.entries(v).map(([g, c]) => `judge ${c} on ${g} days`).join(", ") : "same bar every day") : k === "be1R" ? (v ? "stop to entry at +1R" : "exits as planned") : k === "avoidBands" ? (v?.length ? "skip " + v.map((b) => BAND_NAME[b] || b).join(", ") : "skip nothing")
-  : k === "trendMarginPct" ? `${v}% above trend` : k === "minConfidence" ? `judge confidence ${v}` : k === "screenMin" ? `screen score ${v}` : `${k} ${v}`;
+  : k === "trendMarginPct" ? `${v}% past the trend lines` : k === "minConfidence" ? `judge confidence ${v}` : k === "screenMin" ? `screen score ${v}` : `${k} ${v}`;
 async function undoLearned() {
   if (!cfg.token) { tab = "settings"; toast = "To undo, paste your GitHub token below and tap Save."; render(); return; }
   if (!confirm("Undo the newest learned change?")) return;
@@ -621,7 +621,7 @@ function learningCard() {
     <div class="row"><div class="sub">Agent calls graded</div><div>${L.graded ?? 0}</div></div>
     <div class="row"><div class="sub">Judge confidence needed</div><div>${p.minConfidence ?? 7}/10</div></div>
     <div class="row"><div class="sub">Screen score needed</div><div>${p.screenMin ?? 5}</div></div>
-    <div class="row"><div class="sub">Above trend by</div><div>${p.trendMarginPct ?? 0}%</div></div>
+    <div class="row"><div class="sub">Past the trend lines by</div><div>${p.trendMarginPct ?? 0}%</div></div>
     <div class="row"><div class="sub">Skipped times</div><div>${p.avoidBands?.length ? p.avoidBands.map((b) => esc(BAND_NAME[b] || b)).join(", ") : "none"}</div></div>
     <div class="row"><div class="sub">Exit style</div><div>${p.be1R ? "stop to entry at +1R" : "as planned"}</div></div>
     <div class="row"><div class="sub">By market type</div><div>${Object.keys(p.minConfBy || {}).length ? Object.entries(p.minConfBy).map(([g, c]) => `judge ${c} on ${esc(g)} days`).join(", ") : "same bar every day"}</div></div>
@@ -633,12 +633,14 @@ function learningCard() {
   ${(() => {
     const v = Object.entries(L.votes || {}).sort((a, b) => b[1].avgRet - a[1].avgRet);
     const calls = Object.entries(L.calls || {}).sort((a, b) => (b[1].acc ?? -1) - (a[1].acc ?? -1));
+    const callsS = Object.entries(L.callsShort || {}).filter(([, c]) => c.longN + c.noneN > 0).sort((a, b) => (b[1].acc ?? -1) - (a[1].acc ?? -1));
     const combos = L.combos || [];
     const ctx = Object.entries(L.ctxWeights || {}).flatMap(([a, m]) => Object.entries(m).map(([k, x]) => `${a} · ${k.replace("time:", "").replace("market:", "")} ${x}`));
     if (!v.length && !combos.length && !ctx.length && !calls.length) return "";
     return `<div class="card"><div class="label">What each agent's calls did (graded by the price afterwards)</div>
       ${v.map(([a, x]) => `<div class="row"><div class="sub">${esc(a)}</div><div>${x.n} calls · ${x.hit}% rose · <span class="${cls(x.avgRet)}">${x.avgRet >= 0 ? "+" : ""}${x.avgRet}%</span></div></div>`).join("") || `<div class="empty">No graded calls yet.</div>`}
       ${calls.length ? `<div class="label" style="margin-top:10px">Every answer graded (LONG and NONE)</div>${calls.map(([a, c]) => `<div class="row"><div class="sub">${esc(a)}</div><div style="text-align:right;font-size:14px">LONG right ${c.longPct ?? "-"}%<span class="sub"> of ${c.longN}</span> · NONE missed ${c.noneMissedPct ?? "-"}%<span class="sub"> of ${c.noneN}</span>${c.acc != null ? ` · <b>${c.acc}%</b>` : ""}</div></div>`).join("")}
+      ${callsS.length ? `<div class="label" style="margin-top:10px">🔻 Short side (SHORT and NONE, graded by the price falling)</div>${callsS.map(([a, c]) => `<div class="row"><div class="sub">${esc(a)}</div><div style="text-align:right;font-size:14px">SHORT right ${c.longPct ?? "-"}%<span class="sub"> of ${c.longN}</span> · NONE missed ${c.noneMissedPct ?? "-"}%<span class="sub"> of ${c.noneN}</span>${c.acc != null ? ` · <b>${c.acc}%</b>` : ""}</div></div>`).join("")}` : ""}
         <div class="sub" style="margin-top:4px">"NONE missed" = the agent said no and the stock won anyway (too cautious). Last number = balanced accuracy (50% = coin flip).</div>` : ""}
       ${combos.length ? `<div class="label" style="margin-top:10px">Agents together</div>${combos.map((c) => `<div class="row"><div class="sub">${esc(c.agents)}</div><div>${c.n} trades · <span class="${cls(c.avgR)}">${c.avgR >= 0 ? "+" : ""}${c.avgR}R</span></div></div>`).join("")}` : ""}
       ${ctx.length ? `<div class="label" style="margin-top:10px">Weights by market and time of day${tag}</div><div class="sub">${ctx.map(esc).join(" · ")}</div>` : ""}</div>`;
